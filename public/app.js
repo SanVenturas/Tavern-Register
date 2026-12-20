@@ -125,7 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
         }
-        // 如果密码为空，将使用默认密码，不需要确认密码
+        // 如果密码为空，将由系统生成随机密码，不需要确认密码
 
         // 检查是否需要邮箱验证
         const emailField = document.getElementById('email-field');
@@ -204,6 +204,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
             form.reset();
 
+            // 系统生成了随机密码：先在弹窗里展示（只展示这一次），再跳转到选服页
+            if (data.generatedPassword) {
+                showUsernameModal(data.handle || requestBody.handle, data.generatedPassword, data.redirectUrl);
+                setTimeout(() => {
+                    window.location.href = data.redirectUrl || '/select-server';
+                }, 20000);
+                return;
+            }
+
             if (data.redirectUrl) {
                 window.location.href = data.redirectUrl;
                 return;
@@ -213,7 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const actualHandle = data.handle || requestBody.handle;
             
             // 创建醒目的用户名提示弹窗
-            showUsernameModal(actualHandle, data.defaultPassword, data.loginUrl);
+            showUsernameModal(actualHandle, null, data.loginUrl);
             
             // 延长跳转时间，让用户有足够时间看到用户名
             if (loginLink && data.loginUrl) {
@@ -225,7 +234,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (loginLink && originalHref && originalHref !== '#') {
                     window.location.replace(loginLink.href);
                 }
-            }, data.defaultPassword ? 10000 : 8000); // 延长到8-10秒
+            }, 8000);
         } catch (error) {
             const message = error instanceof Error ? error.message : '发生未知错误，请稍后再试。';
             setStatus(message, true);
@@ -273,7 +282,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     // 显示用户名弹窗
-    function showUsernameModal(username, isDefaultPassword, loginUrl) {
+    function showUsernameModal(username, generatedPassword, loginUrl) {
         // 创建遮罩层
         const overlay = document.createElement('div');
         overlay.id = 'username-modal-overlay';
@@ -361,7 +370,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // 密码提示
         let passwordNotice = null;
-        if (isDefaultPassword) {
+        if (generatedPassword) {
             passwordNotice = document.createElement('div');
             passwordNotice.style.cssText = `
                 background: linear-gradient(135deg, rgba(255, 59, 48, 0.95) 0%, rgba(255, 149, 0, 0.95) 100%);
@@ -406,19 +415,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 margin-bottom: 0.5rem;
                 font-weight: 600;
             `;
-            passwordLabel.textContent = '您的默认密码为：';
+            passwordLabel.textContent = '系统为您生成的密码（只显示这一次，请立即保存）：';
             
             const passwordValue = document.createElement('div');
             passwordValue.style.cssText = `
-                font-size: 2.5rem;
+                font-size: 1.6rem;
                 font-weight: 900;
                 font-family: 'Courier New', monospace;
                 color: #FFEB3B;
                 text-shadow: 0 3px 6px rgba(0, 0, 0, 0.4), 0 0 20px rgba(255, 235, 59, 0.5);
-                letter-spacing: 0.15em;
+                letter-spacing: 0.05em;
                 margin: 0.5rem 0;
+                word-break: break-all;
+                user-select: all;
             `;
-            passwordValue.textContent = '123456';
+            passwordValue.textContent = generatedPassword;
             
             passwordBox.appendChild(passwordLabel);
             passwordBox.appendChild(passwordValue);
@@ -432,7 +443,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 line-height: 1.6;
                 text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
             `;
-            urgentNote.innerHTML = '⚡ 登录后第一件事：<br>请立即前往设置修改密码！';
+            urgentNote.textContent = '⚡ 请先保存密码，登录后尽快修改！';
             
             passwordNotice.appendChild(warningIcon);
             passwordNotice.appendChild(warningTitle);
@@ -448,7 +459,9 @@ document.addEventListener('DOMContentLoaded', () => {
             margin-top: 1.5rem;
             line-height: 1.6;
         `;
-        tip.textContent = '请牢记您的用户名，页面将在几秒后自动跳转到登录页面...';
+        tip.textContent = generatedPassword
+            ? '请牢记您的用户名和密码，页面将在 20 秒后自动跳转到选服页面...'
+            : '请牢记您的用户名，页面将在几秒后自动跳转到登录页面...';
         
         // 组装弹窗
         modal.appendChild(icon);

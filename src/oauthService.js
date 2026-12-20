@@ -2,8 +2,6 @@ import fetch from 'node-fetch';
 import crypto from 'node:crypto';
 import kebabCase from 'lodash.kebabcase';
 
-const DEFAULT_PASSWORD = '123456';
-
 // OAuth 提供商配置
 const PROVIDERS = {
     github: {
@@ -211,13 +209,6 @@ export class OAuthService {
      */
     normalizeHandle(handle) {
         return kebabCase(String(handle ?? '').trim());
-    }
-
-    /**
-     * 获取默认密码
-     */
-    getDefaultPassword() {
-        return DEFAULT_PASSWORD;
     }
 }
 

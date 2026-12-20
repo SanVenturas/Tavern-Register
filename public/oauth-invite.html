@@ -108,7 +108,7 @@
         }
 
         // 显示醒目的成功弹窗
-        function showSuccessModal(username, loginUrl) {
+        function showSuccessModal(username, loginUrl, password) {
             document.body.innerHTML = '';
             
             const overlay = document.createElement('div');
@@ -152,21 +152,22 @@
                     <div style="font-size: 2.5rem; margin-bottom: 0.75rem;">⚠️</div>
                     <div style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1rem; color: white; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);">🔐 重要安全提示</div>
                     <div style="background: rgba(255, 255, 255, 0.25); border: 2px dashed rgba(255, 255, 255, 0.6); border-radius: 10px; padding: 1.25rem; margin: 1rem 0;">
-                        <div style="font-size: 0.95rem; color: white; margin-bottom: 0.5rem; font-weight: 600;">您的默认密码为：</div>
-                        <div style="font-size: 2.5rem; font-weight: 900; font-family: 'Courier New', monospace; color: #FFEB3B; text-shadow: 0 3px 6px rgba(0, 0, 0, 0.4), 0 0 20px rgba(255, 235, 59, 0.5); letter-spacing: 0.15em; margin: 0.5rem 0;">123456</div>
+                        <div style="font-size: 0.95rem; color: white; margin-bottom: 0.5rem; font-weight: 600;">系统为您生成的密码（只显示这一次，请立即保存）：</div>
+                        <div id="generated-password" style="font-size: 1.6rem; font-weight: 900; font-family: 'Courier New', monospace; color: #FFEB3B; text-shadow: 0 3px 6px rgba(0, 0, 0, 0.4), 0 0 20px rgba(255, 235, 59, 0.5); letter-spacing: 0.05em; margin: 0.5rem 0; word-break: break-all; user-select: all;"></div>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: 700; color: white; margin-top: 1rem; line-height: 1.6; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);">
-                        ⚡ 登录后第一件事：<br>请立即前往设置修改密码！
+                        ⚡ 请先保存密码，登录后尽快修改！
                     </div>
                 </div>
                 
                 <div style="font-size: 0.9rem; opacity: 0.9; margin-top: 1.5rem; line-height: 1.6;">
-                    请牢记您的用户名，页面将在 10 秒后自动跳转...
+                    请牢记您的用户名和密码，页面将在 20 秒后自动跳转...
                 </div>
             `;
             
             overlay.appendChild(modal);
             document.body.appendChild(overlay);
+            modal.querySelector('#generated-password').textContent = password || '';
             
             const style = document.createElement('style');
             style.textContent = `
@@ -203,7 +204,7 @@
             
             setTimeout(() => {
                 window.location.href = loginUrl;
-            }, 10000);
+            }, 20000);
         }
 
         // 加载配置
@@ -561,7 +562,7 @@
                         return;
                     }
 
-                    showSuccessModal(data.handle, data.loginUrl || '/login');
+                    showSuccessModal(data.handle, data.loginUrl || '/login', data.generatedPassword);
                 } catch (error) {
                     setStatus('网络错误，请重试', true);
                     submitBtn.disabled = false;
