@@ -15,10 +15,14 @@ export const ADMIN_PASSWORD = 'test-admin-password';
 
 /**
  * 启动一个使用临时数据目录和假依赖的应用实例，监听随机端口。
+ * seedFiles：应用启动前写入数据目录的文件（文件名 -> JSON 内容），用于模拟升级前的旧数据。
  * 返回 close()，测试结束时调用以关闭服务并删除临时目录。
  */
-export async function startTestApp({ env = {} } = {}) {
+export async function startTestApp({ env = {}, seedFiles = {} } = {}) {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-test-'));
+    for (const [name, content] of Object.entries(seedFiles)) {
+        fs.writeFileSync(path.join(dataDir, name), JSON.stringify(content, null, 2), 'utf-8');
+    }
     const config = loadConfig({
         ADMIN_PANEL_PASSWORD: ADMIN_PASSWORD,
         SESSION_SECRET: 'test-session-secret',
