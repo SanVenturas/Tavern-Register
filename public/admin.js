@@ -588,8 +588,8 @@ async function loadUsers() {
                 <td>${safeName}</td>
                 <td><span class="badge ${methodInfo.class}">${methodInfo.text}</span></td>
                 <td>${safeServerName}</td>
-                <td>${user.inviteCode || '-'}</td>
-                <td>${formatIP(user.ip)}</td>
+                <td>${escapeHtml(user.inviteCode || '-')}</td>
+                <td>${escapeHtml(formatIP(user.ip))}</td>
                 <td>${formatDate(user.registeredAt)}</td>
                 <td>${changeBtn} ${deleteBtn}</td>
             </tr>
