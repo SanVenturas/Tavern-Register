@@ -269,6 +269,34 @@ test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机�
     assert.equal(call.password, newPassword);
 });
 
+test('OAuth 验证页提交时账号已在别处建好但未选服，会拿到新的随机密码并能用它完成选服', async () => {
+    await app.close();
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
+    const server = await addServer(app);
+    const dino = { id: '201', username: 'dino', displayName: 'Dino' };
+    const earlier = app.newSession();
+    const later = app.newSession();
+    await completeOAuth(earlier, 'discord', dino);
+    await completeOAuth(later, 'discord', dino);
+    await app.email.sendVerificationCode('dino@example.test');
+    const created = await later.post('/oauth/invite', {
+        email: 'dino@example.test',
+        emailCode: app.email.lastCodeFor('dino@example.test'),
+    });
+    assert.equal(created.data.success, true);
+
+    const again = await earlier.post('/oauth/invite', { email: 'other@example.test', emailCode: 'whatever' });
+    assert.equal(again.data.isAlreadyRegistered, true);
+    const password = (await earlier.get('/api/user/status')).data.generatedPassword;
+    assert.equal(typeof password, 'string');
+    assert.notEqual(password, created.data.generatedPassword);
+
+    const bind = await earlier.post('/api/users/bind-server', { serverId: server.id });
+    assert.equal(bind.status, 200);
+    const [call] = app.sillyTavern.callsTo('registerUser');
+    assert.equal(call.password, password);
+});
+
 test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于远程注册', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'bob', name: 'Bob', password: 'bob-own-secret' });

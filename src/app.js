@@ -410,6 +410,16 @@ export function createApp({
         delete req.session.pendingPassword;
     }
 
+    /**
+     * 还没完成选服的 OAuth 用户重新登录：旧会话里暂存的明文密码已经丢失，重新生成一个并暂存，
+     * 由选服页展示一次。
+     */
+    function regeneratePendingPassword(req, user) {
+        const password = generatePassword();
+        dataStore.updateUser(user.handle, { password: hashPassword(password) });
+        stashPendingPassword(req, user.handle, password, { showOnSelectServer: true });
+    }
+
     function sendRegisterPage(res) {
         res.sendFile(registerHtmlPath);
     }
@@ -1095,11 +1105,8 @@ export function createApp({
                 // 已注册用户：直接登录（走本地 session），不再重复注册或再次填写邀请码
                 req.session.userHandle = existingUser.handle;
 
-                // 还没完成选服的用户：会话里暂存的明文密码已随旧会话丢失，重新生成一个
                 if (existingUser.registrationStatus !== 'active') {
-                    const regeneratedPassword = generatePassword();
-                    dataStore.updateUser(existingUser.handle, { password: hashPassword(regeneratedPassword) });
-                    stashPendingPassword(req, existingUser.handle, regeneratedPassword, { showOnSelectServer: true });
+                    regeneratePendingPassword(req, existingUser);
                 }
 
                 // 清除 OAuth 相关临时状态
@@ -1242,6 +1249,27 @@ export function createApp({
             });
         }
 
+        // 检查是否已注册：同样按"提供商 + 提供商用户 ID"认人。已注册的用户与 OAuth 回调里一样直接登录，
+        // 不再要求邀请码和邮箱验证。新用户的用户名在提交时重新生成，避免暂存期间被别人占用
+        const { username, provider, oauthId } = req.session.oauthPendingUser;
+        const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username });
+        if (identity.user) {
+            const existingUser = identity.user;
+            delete req.session.oauthPendingUser;
+            req.session.userHandle = existingUser.handle;
+            if (existingUser.registrationStatus !== 'active') {
+                regeneratePendingPassword(req, existingUser);
+            }
+
+            return res.json({
+                success: false,
+                isAlreadyRegistered: true,
+                handle: existingUser.handle,
+                loginUrl: '/select-server',
+                message: '该账号已完成注册，正在为您直接登录',
+            });
+        }
+
         const { inviteCode, email, emailCode } = req.body ?? {};
 
         // 邀请码只校验、不扣次数，放在邮箱验证码之前，避免邀请码无效时白白消耗验证码
@@ -1309,25 +1337,8 @@ export function createApp({
         }
 
         try {
-            const { username, displayName, provider, oauthId, ip: storedIp } = req.session.oauthPendingUser;
-
-            // 检查是否已注册：同样按"提供商 + 提供商用户 ID"认人；
-            // 新用户的用户名在提交时重新生成，避免暂存期间被别人占用
-            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username });
+            const { displayName, ip: storedIp } = req.session.oauthPendingUser;
             const handle = identity.newHandle;
-            const existingUser = identity.user;
-            if (existingUser) {
-                delete req.session.oauthPendingUser;
-                req.session.userHandle = existingUser.handle;
-
-                return res.json({
-                    success: false,
-                    isAlreadyRegistered: true,
-                    handle: existingUser.handle,
-                    loginUrl: '/select-server',
-                    message: '该账号已完成注册，正在为您直接登录',
-                });
-            }
 
             // 创建新用户 (本地)，由系统生成随机密码
             const generatedPassword = generatePassword();
