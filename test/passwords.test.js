@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { addServer, startTestApp } from './helpers/harness.js';
+import { addServer, seedLegacyUsers, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -160,21 +160,9 @@ test('手动用户用自己设的密码能登录，用错误密码不能登录',
 });
 
 test('数据文件里存有明文密码的老用户能用原密码登录，登录后改存哈希', async () => {
-    await app.close();
-    app = await startTestApp({
-        seedFiles: {
-            'users.json': [{
-                id: 1,
-                handle: 'legacy',
-                name: 'Legacy',
-                password: 'legacy-plain-secret',
-                registrationMethod: 'manual',
-                registrationStatus: 'active',
-                serverId: null,
-                registeredAt: '2025-06-01T00:00:00.000Z',
-            }],
-        },
-    });
+    seedLegacyUsers(app, [
+        { handle: 'legacy', registrationMethod: 'manual', password: 'legacy-plain-secret' },
+    ]);
 
     const first = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
 

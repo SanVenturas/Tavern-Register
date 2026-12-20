@@ -121,6 +121,15 @@ export class DataStore {
     }
 
     /**
+     * 根据"OAuth 提供商 + 提供商用户 ID"获取用户
+     */
+    getUserByOAuthIdentity(provider, oauthId) {
+        if (!provider || !oauthId) return null;
+        const users = readJsonFile(this.usersFile, []);
+        return users.find(u => u.oauthProvider === provider && u.oauthId != null && String(u.oauthId) === String(oauthId)) || null;
+    }
+
+    /**
      * 根据邮箱获取用户
      */
     getUserByEmail(email) {
@@ -283,79 +292,43 @@ export class DataStore {
     }
 
     /**
+     * 检查邀请码此刻能否使用。不存在、已用完、已停用、已过期分别给出对应的错误。
+     * 用完的码会被自动停用，所以先判断"已用完"，再判断"已停用"。
+     */
+    checkInviteCode(inviteCode) {
+        if (!inviteCode) {
+            return { valid: false, reason: 'not_found', message: '邀请码不存在' };
+        }
+        if (inviteCode.usedCount >= inviteCode.maxUses) {
+            return { valid: false, reason: 'used_up', message: '邀请码已用完' };
+        }
+        if (!inviteCode.isActive) {
+            return { valid: false, reason: 'disabled', message: '邀请码已停用' };
+        }
+        if (inviteCode.expiresAt && new Date(inviteCode.expiresAt).getTime() < this.clock.now()) {
+            return { valid: false, reason: 'expired', message: '邀请码已过期' };
+        }
+        return { valid: true, inviteCode };
+    }
+
+    /**
      * 验证邀请码（仅查询，不修改）
      */
     validateInviteCode(code) {
         const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return { valid: false, message: '邀请码不存在或已失效' };
-        }
-
-        if (inviteCode.expiresAt) {
-            const expiresAt = new Date(inviteCode.expiresAt);
-            if (expiresAt.getTime() < this.clock.now()) {
-                return { valid: false, message: '邀请码已过期' };
-            }
-        }
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            return { valid: false, message: '邀请码使用次数已达上限' };
-        }
-
-        return { valid: true, inviteCode };
+        return this.checkInviteCode(codes.find(c => c.code === code));
     }
 
     /**
-     * 原子地验证并消耗邀请码，防止并发请求重复使用同一邀请码
+     * 原子地扣减一次邀请码：在同一次同步的读-改-写里重新检查并扣减，
+     * 此刻已不可用（例如被并发请求用完）时不做任何修改并返回原因。
      */
-    validateAndUseInviteCode(code, usedBy) {
+    consumeInviteCode(code, usedBy) {
         const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return { valid: false, message: '邀请码不存在或已失效' };
-        }
-
-        if (inviteCode.expiresAt) {
-            const expiresAt = new Date(inviteCode.expiresAt);
-            if (expiresAt.getTime() < this.clock.now()) {
-                return { valid: false, message: '邀请码已过期' };
-            }
-        }
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            return { valid: false, message: '邀请码使用次数已达上限' };
-        }
-
-        // 验证通过，原子地消耗
-        inviteCode.usedCount += 1;
-        if (!inviteCode.usedBy) {
-            inviteCode.usedBy = [];
-        }
-        inviteCode.usedBy.push({
-            handle: usedBy,
-            usedAt: this.nowIso(),
-        });
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            inviteCode.isActive = false;
-        }
-
-        writeJsonFile(this.inviteCodesFile, codes);
-        return { valid: true, inviteCode };
-    }
-
-    /**
-     * 使用邀请码（保留供向后兼容，推荐使用 validateAndUseInviteCode）
-     */
-    useInviteCode(code, usedBy) {
-        const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return false;
+        const inviteCode = codes.find(c => c.code === code);
+        const check = this.checkInviteCode(inviteCode);
+        if (!check.valid) {
+            return check;
         }
 
         inviteCode.usedCount += 1;
@@ -372,7 +345,7 @@ export class DataStore {
         }
 
         writeJsonFile(this.inviteCodesFile, codes);
-        return true;
+        return { valid: true, inviteCode };
     }
 
     /**

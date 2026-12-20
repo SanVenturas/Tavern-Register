@@ -2,9 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import session from 'express-session';
 import multer from 'multer';
-import AdmZip from 'adm-zip';
 import path from 'node:path';
-import os from 'node:os';
 import { promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +11,7 @@ import {
     normalizeHandle,
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
+import { resolveOAuthIdentity } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
@@ -20,6 +19,10 @@ import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
 import { generatePassword, hashPassword, verifyPassword } from './passwords.js';
+import { assertSecureConfig } from './config.js';
+import { getClientIp } from './clientIp.js';
+import { EmailCodeLimiter } from './emailCodeLimiter.js';
+import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,15 +96,64 @@ export function createApp({
     if (!config) {
         throw new Error('createApp 需要 config 参数（使用 loadConfig 构建）');
     }
+    assertSecureConfig(config);
     const dataStore = new DataStore(config.dataDir, clock);
     const inviteCodeService = new InviteCodeService(dataStore);
-    const loginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+
+    /**
+     * 校验注册请求里的邀请码（只校验，不扣次数）。
+     * 未开启邀请码时忽略用户提交的内容，返回 code 为 null，不会被保存。
+     * @returns {{ code: string | null } | { error: string }}
+     */
+    function checkSubmittedInviteCode(inviteCode) {
+        if (!config.requireInviteCode) {
+            return { code: null };
+        }
+        if (!inviteCode || typeof inviteCode !== 'string' || !inviteCode.trim()) {
+            return { error: '邀请码不能为空' };
+        }
+        const code = inviteCode.trim().toUpperCase();
+        const check = inviteCodeService.validate(code);
+        if (!check.valid) {
+            return { error: check.message };
+        }
+        return { code };
+    }
+
+    /**
+     * 本地建档，建档成功后再原子地扣减邀请码。
+     * 扣减时邀请码已不可用（例如被并发请求用完），撤销刚建的档并返回原因。
+     * @returns {{ user: object } | { error: string }}
+     */
+    function recordUserConsumingInviteCode(userInfo) {
+        const user = dataStore.recordUser(userInfo);
+        if (!userInfo.inviteCode) {
+            return { user };
+        }
+        const consumed = inviteCodeService.consume(userInfo.inviteCode, user.handle);
+        if (!consumed.valid) {
+            dataStore.deleteUser(user.handle);
+            return { error: consumed.message };
+        }
+        return { user };
+    }
+
+    const adminLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+    // 用户登录：键为 ip:<IP> 和 user:<用户名>，两者任一达到上限都会锁定
+    const userLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+    const emailCodeLimiter = new EmailCodeLimiter({
+        perIpLimit: config.emailCodeIpHourlyLimit,
+        globalLimit: config.emailCodeGlobalHourlyLimit,
+        clock,
+    });
     const storageCheckState = new Map();
 
     /** 清理过期的登录限制记录和验证码（由启动脚本定时调用） */
     function cleanupExpiredRecords() {
-        loginLimiter.cleanup();
+        adminLoginLimiter.cleanup();
+        userLoginLimiter.cleanup();
         emailService.cleanup();
+        emailCodeLimiter.cleanup();
     }
 
     async function enforceStorageLimits() {
@@ -188,6 +240,7 @@ export function createApp({
     }
 
     const app = express();
+    app.set('trust proxy', config.trustProxy ?? false);
     app.use(helmet({
         contentSecurityPolicy: false,
         originAgentCluster: false, // 禁用 Origin-Agent-Cluster 头，避免浏览器的 agent cluster 警告
@@ -206,14 +259,6 @@ export function createApp({
     app.use(express.urlencoded({ extended: false }));
 
     // 会话配置（用于存储 OAuth state 和 pending 用户）
-    // 安全检查：生产环境必须设置自定义 SESSION_SECRET
-    if (config.nodeEnv === 'production' && config.usingDefaultSessionSecret) {
-        console.error('⚠️  安全警告：生产环境必须设置 SESSION_SECRET 环境变量！');
-        console.error('⚠️  当前使用默认密钥，存在安全风险！');
-        // 可以选择抛出错误强制退出，或仅警告
-        // throw new Error('生产环境必须设置 SESSION_SECRET');
-    }
-
     app.use(session({
         secret: config.sessionSecret,
         resave: false,
@@ -229,10 +274,26 @@ export function createApp({
     const registerHtmlPath = path.join(publicDir, 'register.html');
     const selectServerHtmlPath = path.join(publicDir, 'select-server.html');
     const loginHtmlPath = path.join(publicDir, 'login.html');
-    const upload = multer({
-        dest: path.join(os.tmpdir(), 'tavern-register-uploads'),
-        limits: { fileSize: 1024 * 1024 * 1024 },
-    });
+    const backupUpload = multer({
+        dest: config.backupUploadDir,
+        limits: { fileSize: config.backupMaxUploadBytes, files: 1 },
+    }).single('backup');
+    /** 接收备份上传；超过大小上限时返回 413（multer 会删除已写入的部分文件） */
+    function receiveBackupUpload(req, res, next) {
+        backupUpload(req, res, (error) => {
+            if (!error) {
+                return next();
+            }
+            if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+                const limitMb = Math.round((config.backupMaxUploadBytes / 1024 / 1024) * 10) / 10;
+                return res.status(413).json({ success: false, message: `备份文件过大，上传上限为 ${limitMb} MB` });
+            }
+            if (error instanceof multer.MulterError) {
+                return res.status(400).json({ success: false, message: `上传失败：${error.message}` });
+            }
+            next(error);
+        });
+    }
 
     app.get('/health', (_req, res) => {
         res.json({
@@ -251,6 +312,14 @@ export function createApp({
 
     // 发送邮箱验证码
     app.post('/api/email/send-code', async (req, res) => {
+        // 未开启邮箱验证时接口不可用，避免被拿来用站点的 SMTP 账号群发邮件
+        if (!config.requireEmailVerification) {
+            return res.status(404).json({
+                success: false,
+                message: '未开启邮箱验证',
+            });
+        }
+
         try {
             const { email } = req.body;
 
@@ -278,8 +347,28 @@ export function createApp({
                 });
             }
 
-            // 发送验证码
-            const result = await emailService.sendVerificationCode(email.trim());
+            // 按 IP 和全站每小时限次
+            const quota = emailCodeLimiter.acquire(getClientIp(req));
+            if (!quota.allowed) {
+                const waitMinutes = Math.max(1, Math.ceil(quota.retryAfterMs / 60000));
+                res.set('Retry-After', String(Math.ceil(quota.retryAfterMs / 1000)));
+                return res.status(429).json({
+                    success: false,
+                    message: quota.scope === 'ip'
+                        ? `发送验证码过于频繁，请 ${waitMinutes} 分钟后再试`
+                        : `站点验证码发送量已达上限，请 ${waitMinutes} 分钟后再试`,
+                    retryAfterSeconds: Math.ceil(quota.retryAfterMs / 1000),
+                });
+            }
+
+            // 发送验证码；发送失败（含同一邮箱冷却未到）不占用额度
+            let result;
+            try {
+                result = await emailService.sendVerificationCode(email.trim());
+            } catch (error) {
+                quota.release();
+                throw error;
+            }
             res.json(result);
 
         } catch (error) {
@@ -328,7 +417,43 @@ export function createApp({
         res.sendFile(loginHtmlPath);
     });
 
-    app.post('/api/login', (req, res) => {
+    /** 登录被锁定时的统一响应：429，提示还要等几分钟 */
+    function sendLoginLocked(res, checkResult) {
+        const lockMinutes = checkResult.lockMinutes || Math.ceil((checkResult.lockUntil.getTime() - clock.now()) / 60000);
+        return res.status(429).json({
+            success: false,
+            message: `登录尝试次数过多，请 ${lockMinutes} 分钟后再试`,
+            lockUntil: checkResult.lockUntil,
+        });
+    }
+
+    /**
+     * 用户登录限流：按客户端 IP 和用户名分别计数，任一被锁定就拒绝。
+     * 结果按响应状态记账：401 记一次失败，200 清除该 IP 和该用户名的失败计数。
+     */
+    function throttleUserLogin(req, res, next) {
+        const keys = [`ip:${getClientIp(req)}`];
+        const handle = typeof req.body?.handle === 'string' ? normalizeHandle(req.body.handle) : '';
+        if (handle) {
+            keys.push(`user:${handle}`);
+        }
+
+        const blocked = keys.map(key => userLoginLimiter.check(key)).find(result => !result.allowed);
+        if (blocked) {
+            return sendLoginLocked(res, blocked);
+        }
+
+        res.on('finish', () => {
+            if (res.statusCode === 401) {
+                keys.forEach(key => userLoginLimiter.recordFailure(key));
+            } else if (res.statusCode === 200) {
+                keys.forEach(key => userLoginLimiter.clear(key));
+            }
+        });
+        next();
+    }
+
+    app.post('/api/login', throttleUserLogin, (req, res) => {
         const { handle, password } = req.body;
         if (!handle || !password) {
             return res.status(400).json({ success: false, message: '用户名和密码不能为空' });
@@ -386,8 +511,7 @@ export function createApp({
             const normalizedHandle = normalizeHandle(handle);
 
             // 获取客户端 IP
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            const clientIp = getClientIp(req);
 
             // 检查是否有可用服务器
             const activeServers = dataStore.getActiveServers().filter(s => !s.registrationPaused);
@@ -420,6 +544,15 @@ export function createApp({
                 return res.status(409).json({
                     success: false,
                     message: `该用户名已被注册（注册方式：${methodText}，注册时间：${new Date(existingUser.registeredAt).toLocaleString('zh-CN')}）`,
+                });
+            }
+
+            // 邀请码只校验、不扣次数，放在邮箱验证码之前，避免邀请码无效时白白消耗验证码
+            const invite = checkSubmittedInviteCode(inviteCode);
+            if (invite.error) {
+                return res.status(400).json({
+                    success: false,
+                    message: invite.error,
                 });
             }
 
@@ -469,42 +602,28 @@ export function createApp({
                 verifiedEmail = email.trim().toLowerCase();
             }
 
-            // 如果启用了邀请码，预检邀请码格式
-            if (config.requireInviteCode) {
-                if (!inviteCode || typeof inviteCode !== 'string' || !inviteCode.trim()) {
-                    return res.status(400).json({
-                        success: false,
-                        message: '邀请码不能为空',
-                    });
-                }
-            }
-
             // 没有提供密码时由系统生成随机密码，只在本次响应里返回一次
             const generatedPassword = password ? null : generatePassword();
             const finalPassword = password || generatedPassword;
 
-            // 如果启用了邀请码，原子地验证并消耗邀请码（防止并发重复使用）
-            if (config.requireInviteCode && inviteCode) {
-                const inviteResult = inviteCodeService.validateAndUse(inviteCode.trim().toUpperCase(), normalizedHandle);
-                if (!inviteResult.valid) {
-                    return res.status(400).json({
-                        success: false,
-                        message: inviteResult.message || '邀请码无效',
-                    });
-                }
-            }
-
-            // 仅在本地创建用户记录，标记为 pending_selection
-            const newUser = dataStore.recordUser({
+            // 仅在本地创建用户记录，标记为 pending_selection；建档成功后才扣减邀请码
+            const recorded = recordUserConsumingInviteCode({
                 handle: normalizedHandle,
                 name: name.trim(),
                 password: hashPassword(finalPassword), // 本地只保存哈希；明文暂存在会话里，用于选服后的远程注册
                 ip: clientIp,
                 email: verifiedEmail, // 存储验证后的邮箱
-                inviteCode: inviteCode ? inviteCode.trim().toUpperCase() : null,
+                inviteCode: invite.code,
                 registrationMethod: 'manual',
                 registrationStatus: 'pending_selection'
             });
+            if (recorded.error) {
+                return res.status(400).json({
+                    success: false,
+                    message: recorded.error,
+                });
+            }
+            const newUser = recorded.user;
 
             const timestamp = new Date().toISOString();
             console.info(`[注册审计] 时间 ${timestamp}，IP ${clientIp}，用户名 ${newUser.handle}，邮箱 ${verifiedEmail || '无'}，本地创建成功，等待选服`);
@@ -747,45 +866,49 @@ export function createApp({
     });
 
     // 应用用户备份（同机模式）
-    app.post('/api/users/backup-apply', upload.single('backup'), async (req, res) => {
+    /**
+     * 应用备份，返回 [状态码, 响应体]。不直接发送响应，好让调用方先删掉上传文件再回复。
+     * @returns {Promise<[number, object]>}
+     */
+    async function applyBackup(req) {
         try {
             const handle = req.session.userHandle || req.session.pendingUserHandle;
             if (!handle) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: req.ip }));
-                return res.status(401).json({ success: false, message: '会话已过期，请重新登录' });
+                return [401, { success: false, message: '会话已过期，请重新登录' }];
             }
 
             const user = dataStore.getUserByHandle(handle);
             if (!user) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'user-not-found', handle, ip: req.ip }));
-                return res.status(404).json({ success: false, message: '用户不存在' });
+                return [404, { success: false, message: '用户不存在' }];
             }
 
             const serverId = req.body?.serverId ?? user.serverId;
             if (!serverId || Number(serverId) !== Number(user.serverId)) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-mismatch', handle, serverId, userServerId: user.serverId, ip: req.ip }));
-                return res.status(403).json({ success: false, message: '无权操作该服务器的备份' });
+                return [403, { success: false, message: '无权操作该服务器的备份' }];
             }
 
             const server = dataStore.getServerById(serverId);
             if (!server) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-not-found', handle, serverId, ip: req.ip }));
-                return res.status(404).json({ success: false, message: '服务器不存在' });
+                return [404, { success: false, message: '服务器不存在' }];
             }
 
             if (!server.localDataRoot) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-local-data-root', handle, serverId, ip: req.ip }));
-                return res.status(400).json({ success: false, message: '仅同机部署可应用备份，请先在服务器管理中配置本体数据目录' });
+                return [400, { success: false, message: '仅同机部署可应用备份，请先在服务器管理中配置本体数据目录' }];
             }
 
             if (!req.file) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-file', handle, serverId, ip: req.ip }));
-                return res.status(400).json({ success: false, message: '未检测到备份文件' });
+                return [400, { success: false, message: '未检测到备份文件' }];
             }
 
             const normalizedHandle = normalizeHandle(user.handle);
             if (!normalizedHandle) {
-                return res.status(400).json({ success: false, message: '用户标识无效' });
+                return [400, { success: false, message: '用户标识无效' }];
             }
 
             const userRoot = path.join(server.localDataRoot, normalizedHandle);
@@ -805,65 +928,61 @@ export function createApp({
             try {
                 // 校验用户数据路径在预期的 localDataRoot 范围内，防止误删
                 const resolvedDataRoot = path.resolve(server.localDataRoot);
-                if (!resolvedUserRoot.startsWith(resolvedDataRoot + path.sep) && resolvedUserRoot !== resolvedDataRoot) {
-                    return res.status(400).json({
+                if (!resolvedUserRoot.startsWith(resolvedDataRoot + path.sep)) {
+                    return [400, {
                         success: false,
                         message: '用户数据路径异常，操作已拒绝',
-                    });
+                    }];
                 }
 
-                await fsPromises.rm(userRoot, { recursive: true, force: true });
-                await fsPromises.mkdir(userRoot, { recursive: true });
-
-                const zip = new AdmZip(zipPath);
-                const entries = zip.getEntries();
-
-                await appendLog(formatLogLine('INFO', {
-                    action: 'backup-apply',
-                    stage: 'entries',
-                    handle: normalizedHandle,
-                    count: entries.length,
-                }));
-
-                for (const entry of entries) {
-                    const entryName = entry.entryName.replace(/\\/g, '/');
-                    const targetPath = path.resolve(userRoot, entryName);
-                    if (!targetPath.startsWith(resolvedUserRoot)) {
-                        await appendLog(formatLogLine('WARN', {
-                            action: 'backup-apply',
-                            stage: 'skip-entry',
-                            handle: normalizedHandle,
-                            entry: entryName,
-                        }));
-                        continue;
-                    }
-
-                    if (entry.isDirectory) {
-                        await fsPromises.mkdir(targetPath, { recursive: true });
-                        continue;
-                    }
-
-                    await fsPromises.mkdir(path.dirname(targetPath), { recursive: true });
-                    await fsPromises.writeFile(targetPath, entry.getData());
-                }
+                const { entryCount } = await restoreUserBackup({
+                    zipPath,
+                    userRoot: resolvedUserRoot,
+                    maxEntries: config.backupMaxEntries,
+                    maxUncompressedBytes: config.backupMaxUncompressedBytes,
+                });
                 await appendLog(formatLogLine('INFO', {
                     action: 'backup-apply',
                     stage: 'completed',
                     handle: normalizedHandle,
+                    count: entryCount,
                 }));
-            } finally {
-                await fsPromises.rm(zipPath, { force: true });
+            } catch (error) {
+                if (error instanceof BackupRejectedError) {
+                    await appendLog(formatLogLine('WARN', {
+                        action: 'backup-apply',
+                        stage: 'rejected',
+                        handle: normalizedHandle,
+                        message: error.message,
+                    }));
+                    return [400, { success: false, message: error.message }];
+                }
+                throw error;
             }
 
-            res.json({ success: true, message: '备份已应用，重新登录后生效' });
+            return [200, { success: true, message: '备份已应用，重新登录后生效' }];
         } catch (error) {
             await appendLog(formatLogLine('ERROR', {
                 action: 'backup-apply',
                 stage: 'failed',
                 message: error?.message || error,
             }));
-            res.status(500).json({ success: false, message: error.message || '应用备份失败' });
+            return [500, { success: false, message: error.message || '应用备份失败' }];
         }
+    }
+
+    app.post('/api/users/backup-apply', receiveBackupUpload, async (req, res) => {
+        let result;
+        try {
+            result = await applyBackup(req);
+        } finally {
+            // 无论走哪条返回路径，都在回复前删除上传的文件
+            if (req.file?.path) {
+                await fsPromises.rm(req.file.path, { force: true });
+            }
+        }
+        const [status, body] = result;
+        res.status(status).json(body);
     });
 
     // 从请求中获取基础 URL（用于 OAuth 回调）
@@ -951,16 +1070,17 @@ export function createApp({
             // 获取用户信息
             const userInfo = await oauthService.getUserInfo(provider, accessToken);
 
-            // 生成用户名和显示名称
-            const handle = normalizeHandle(userInfo.username || userInfo.id);
+            // 按"提供商 + 提供商用户 ID"认人，不按用户名；新用户的用户名被占用时追加后缀
+            const oauthId = String(userInfo.id);
+            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username: userInfo.username });
+            const handle = identity.newHandle;
             const displayName = userInfo.displayName || userInfo.username || `用户_${userInfo.id.slice(0, 8)}`;
 
             // 获取客户端 IP（用于 IP 限制检查）
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            const clientIp = getClientIp(req);
 
-            // 无论当前是否需要邀请码，都先检查本地是否已存在该用户
-            const existingUser = dataStore.getUserByHandle(handle);
+            // 无论当前是否需要邀请码，都先检查本地是否已有绑定该第三方账号的用户
+            const existingUser = identity.user;
             if (existingUser) {
                 // 已注册用户：直接登录（走本地 session），不再重复注册或再次填写邀请码
                 req.session.userHandle = existingUser.handle;
@@ -1025,9 +1145,10 @@ export function createApp({
             if (config.requireInviteCode || config.requireEmailVerification) {
                 // 将用户信息存入 session
                 req.session.oauthPendingUser = {
-                    handle,
+                    username: userInfo.username,
                     displayName,
                     provider,
+                    oauthId,
                     ip: clientIp,
                 };
 
@@ -1051,6 +1172,8 @@ export function createApp({
                 email: null, // OAuth 流程不强制要求邮箱
                 inviteCode: null,
                 registrationMethod: `oauth:${provider}`,
+                oauthProvider: provider,
+                oauthId,
                 registrationStatus: 'pending_selection'
             });
 
@@ -1098,6 +1221,10 @@ export function createApp({
 
     // OAuth 邀请码/邮箱验证 API
     app.post('/oauth/invite', async (req, res) => {
+        // 升级前暂存的待注册信息没有提供商用户 ID，无法认人，需要重新走一遍 OAuth
+        if (req.session.oauthPendingUser && !req.session.oauthPendingUser.oauthId) {
+            delete req.session.oauthPendingUser;
+        }
         if (!req.session.oauthPendingUser) {
             return res.status(400).json({
                 success: false,
@@ -1105,7 +1232,16 @@ export function createApp({
             });
         }
 
-        const { inviteCode, email, emailCode } = req.body;
+        const { inviteCode, email, emailCode } = req.body ?? {};
+
+        // 邀请码只校验、不扣次数，放在邮箱验证码之前，避免邀请码无效时白白消耗验证码
+        const invite = checkSubmittedInviteCode(inviteCode);
+        if (invite.error) {
+            return res.status(400).json({
+                success: false,
+                message: invite.error,
+            });
+        }
 
         // 邮箱验证
         let verifiedEmail = null;
@@ -1153,16 +1289,6 @@ export function createApp({
             verifiedEmail = email.trim().toLowerCase();
         }
 
-        // 邀请码预检格式
-        if (config.requireInviteCode) {
-            if (!inviteCode || typeof inviteCode !== 'string' || !inviteCode.trim()) {
-                return res.status(400).json({
-                    success: false,
-                    message: '邀请码不能为空',
-                });
-            }
-        }
-
         // 检查是否有可用服务器
         const activeServersForOAuth = dataStore.getActiveServers().filter(s => !s.registrationPaused);
         if (!activeServersForOAuth.length) {
@@ -1173,10 +1299,13 @@ export function createApp({
         }
 
         try {
-            const { handle, displayName, provider, ip: storedIp } = req.session.oauthPendingUser;
+            const { username, displayName, provider, oauthId, ip: storedIp } = req.session.oauthPendingUser;
 
-            // 检查是否已注册
-            const existingUser = dataStore.getUserByHandle(handle);
+            // 检查是否已注册：同样按"提供商 + 提供商用户 ID"认人；
+            // 新用户的用户名在提交时重新生成，避免暂存期间被别人占用
+            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username });
+            const handle = identity.newHandle;
+            const existingUser = identity.user;
             if (existingUser) {
                 delete req.session.oauthPendingUser;
                 req.session.userHandle = existingUser.handle;
@@ -1190,37 +1319,35 @@ export function createApp({
                 });
             }
 
-            // 原子地验证并消耗邀请码（防止并发重复使用）
-            if (config.requireInviteCode && inviteCode) {
-                const inviteResult = inviteCodeService.validateAndUse(inviteCode.trim().toUpperCase(), handle);
-                if (!inviteResult.valid) {
-                    return res.status(400).json({
-                        success: false,
-                        message: inviteResult.message || '邀请码无效',
-                    });
-                }
-            }
-
             // 创建新用户 (本地)，由系统生成随机密码
             const generatedPassword = generatePassword();
 
-            // 使用存储的 IP 或从当前请求获取
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = storedIp || forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            // 使用 OAuth 回调时记录的 IP，否则从当前请求获取
+            const clientIp = storedIp || getClientIp(req);
 
-            const newUser = dataStore.recordUser({
+            // 本地建档成功后才扣减邀请码
+            const recorded = recordUserConsumingInviteCode({
                 handle: handle,
                 name: displayName,
                 password: hashPassword(generatedPassword),
                 ip: clientIp,
                 email: verifiedEmail,
-                inviteCode: inviteCode ? inviteCode.trim().toUpperCase() : null,
+                inviteCode: invite.code,
                 registrationMethod: `oauth:${provider}`,
+                oauthProvider: provider,
+                oauthId,
                 registrationStatus: 'pending_selection'
             });
+            if (recorded.error) {
+                return res.status(400).json({
+                    success: false,
+                    message: recorded.error,
+                });
+            }
+            const newUser = recorded.user;
 
             const timestamp = new Date().toISOString();
-            console.info(`[OAuth注册审计] 时间 ${timestamp}，IP ${clientIp}，提供商 ${provider}，用户名 ${newUser.handle}，邮箱 ${verifiedEmail || '无'}，邀请码 ${inviteCode ? inviteCode.trim().toUpperCase() : '无'}`);
+            console.info(`[OAuth注册审计] 时间 ${timestamp}，IP ${clientIp}，提供商 ${provider}，用户名 ${newUser.handle}，邮箱 ${verifiedEmail || '无'}，邀请码 ${invite.code || '无'}`);
 
             // 清除会话中的待注册用户信息
             delete req.session.oauthPendingUser;
@@ -1273,12 +1400,6 @@ export function createApp({
 
     // ==================== 管理员面板路由 ====================
 
-    // 获取客户端 IP
-    function getClientIp(req) {
-        const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-        return forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || req.ip || 'unknown';
-    }
-
     // 管理员登录页面（使用可配置路径）
     app.get(config.adminLoginPath, (_req, res) => {
         res.sendFile(path.join(publicDir, 'admin-login.html'));
@@ -1290,19 +1411,14 @@ export function createApp({
         const clientIp = getClientIp(req);
 
         // 检查登录限制
-        const checkResult = loginLimiter.check(clientIp);
+        const checkResult = adminLoginLimiter.check(clientIp);
         if (!checkResult.allowed) {
-            const lockMinutes = checkResult.lockMinutes || Math.ceil((checkResult.lockUntil.getTime() - clock.now()) / 60000);
-            return res.status(429).json({
-                success: false,
-                message: `登录尝试次数过多，请 ${lockMinutes} 分钟后再试`,
-                lockUntil: checkResult.lockUntil,
-            });
+            return sendLoginLocked(res, checkResult);
         }
 
         if (verifyAdminPassword(password, config.adminPanelPassword)) {
             // 登录成功，清除失败记录
-            loginLimiter.clear(clientIp);
+            adminLoginLimiter.clear(clientIp);
             req.session.isAdmin = true;
 
             const adminPanelPath = config.adminPanelPath || '/admin';
@@ -1314,7 +1430,7 @@ export function createApp({
             });
         } else {
             // 登录失败，记录失败尝试
-            loginLimiter.recordFailure(clientIp);
+            adminLoginLimiter.recordFailure(clientIp);
             const remaining = checkResult.remainingAttempts - 1;
             res.status(401).json({
                 success: false,

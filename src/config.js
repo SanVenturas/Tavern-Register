@@ -1,8 +1,16 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseTrustProxy } from './clientIp.js';
+
 const DEFAULT_DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../data');
-const DEFAULT_SESSION_SECRET = 'tavern-register-secret-change-in-production';
+// 旧版本的默认管理员密码，已公开，不允许使用
+const DEFAULT_ADMIN_PANEL_PASSWORD = 'admin123';
+// 曾经公开过的会话密钥：代码里的旧默认值，以及 .env.example / README 里的旧示例值
+const KNOWN_INSECURE_SESSION_SECRETS = new Set([
+    'tavern-register-secret-change-in-production',
+    '1c3561585f573c24596d81af7dbc1c2a6e085378b9eb4a3fb4bdbd096dacf7b6',
+]);
 
 /**
  * 解析布尔值环境变量
@@ -17,6 +25,21 @@ function parseBoolean(value) {
     return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on';
 }
 
+/**
+ * 解析正整数环境变量；未设置或无效时返回默认值
+ * @param {string|undefined} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+function parsePositiveInt(value, fallback) {
+    const raw = String(value ?? '').trim();
+    if (!/^\d+$/.test(raw)) {
+        return fallback;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return parsed > 0 ? parsed : fallback;
+}
+
 // OAuth 配置是可选的
 const OPTIONAL_OAUTH_ENV = [
     'GITHUB_CLIENT_ID',
@@ -29,6 +52,30 @@ const OPTIONAL_OAUTH_ENV = [
     'LINUXDO_TOKEN_URL',
     'LINUXDO_USERINFO_URL',
 ];
+
+const SESSION_SECRET_HINT = '请在 .env 中把 SESSION_SECRET 设置为一个随机长字符串，'
+    + '可用命令生成：node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"';
+
+/**
+ * 启动安全检查：配置不安全时抛错，错误信息说明要设置哪个环境变量。
+ * @param {ReturnType<typeof loadConfig>} config
+ */
+export function assertSecureConfig(config) {
+    const adminPassword = (config.adminPanelPassword ?? '').trim();
+    if (!adminPassword) {
+        throw new Error('未设置管理员密码。请在 .env 中设置 ADMIN_PANEL_PASSWORD 为一个强密码。');
+    }
+    if (adminPassword === DEFAULT_ADMIN_PANEL_PASSWORD) {
+        throw new Error(`管理员密码仍是公开的默认值 ${DEFAULT_ADMIN_PANEL_PASSWORD}。请在 .env 中把 ADMIN_PANEL_PASSWORD 改为一个强密码。`);
+    }
+    const sessionSecret = (config.sessionSecret ?? '').trim();
+    if (!sessionSecret) {
+        throw new Error(`未设置会话密钥。${SESSION_SECRET_HINT}`);
+    }
+    if (KNOWN_INSECURE_SESSION_SECRETS.has(sessionSecret)) {
+        throw new Error(`会话密钥仍是公开的默认值或示例值。${SESSION_SECRET_HINT}`);
+    }
+}
 
 /**
  * 从环境变量构建配置。传入 env 而不是直接读取 process.env，便于测试构造配置。
@@ -86,20 +133,21 @@ export function loadConfig(env = process.env) {
 
     const nodeEnv = env.NODE_ENV || '';
 
+    const dataDir = env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR;
+
     return {
         port,
         // 数据目录：可通过 DATA_DIR 配置，默认仍为项目根目录下的 data/
-        dataDir: env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR,
+        dataDir,
         nodeEnv,
-        sessionSecret: env.SESSION_SECRET || DEFAULT_SESSION_SECRET,
-        usingDefaultSessionSecret: !env.SESSION_SECRET || env.SESSION_SECRET === DEFAULT_SESSION_SECRET,
+        sessionSecret: env.SESSION_SECRET || '',
         cookieSecure: nodeEnv === 'production' || env.FORCE_HTTPS === 'true',
         host: listenHost,
         baseUrl,
         baseRegisterUrl,
         adminHandle: adminHandleEnv.trim(),
         adminPassword: adminPasswordEnv,
-        adminPanelPassword: env.ADMIN_PANEL_PASSWORD || 'admin123',
+        adminPanelPassword: env.ADMIN_PANEL_PASSWORD || '',
         requireInviteCode: parseBoolean(env.REQUIRE_INVITE_CODE),
         adminLoginPath: env.ADMIN_LOGIN_PATH || '/admin/login',
         adminPanelPath: env.ADMIN_PANEL_PATH || '/admin',
@@ -115,8 +163,19 @@ export function loadConfig(env = process.env) {
         smtpPass: env.SMTP_PASS || '',
         smtpFrom: env.SMTP_FROM || '',
         siteName: env.SITE_NAME || 'TavernRegister',
+        // 发送验证码的频率限制（每小时），配置无效时回退到默认值
+        emailCodeIpHourlyLimit: parsePositiveInt(env.EMAIL_CODE_IP_HOURLY_LIMIT, 5),
+        emailCodeGlobalHourlyLimit: parsePositiveInt(env.EMAIL_CODE_GLOBAL_HOURLY_LIMIT, 100),
+        // 备份上传的暂存目录（处理结束后文件即被删除）
+        backupUploadDir: path.join(dataDir, 'uploads'),
+        // 备份恢复上限
+        backupMaxUploadBytes: parsePositiveInt(env.BACKUP_MAX_UPLOAD_MB, 200) * 1024 * 1024,
+        backupMaxEntries: parsePositiveInt(env.BACKUP_MAX_ENTRIES, 20000),
+        backupMaxUncompressedBytes: parsePositiveInt(env.BACKUP_MAX_UNCOMPRESSED_MB, 2048) * 1024 * 1024,
         // IP 限制配置
         enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
+        // 可信代理：直接交给 Express 的 trust proxy，默认不信任任何转发头
+        trustProxy: parseTrustProxy(env.TRUSTED_PROXY),
         ...oauthConfig,
     };
 }
