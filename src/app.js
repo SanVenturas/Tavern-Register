@@ -21,6 +21,7 @@ import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
 import { getClientIp } from './clientIp.js';
+import { EmailCodeLimiter } from './emailCodeLimiter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -97,12 +98,18 @@ export function createApp({
     const dataStore = new DataStore(config.dataDir, clock);
     const inviteCodeService = new InviteCodeService(dataStore);
     const loginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+    const emailCodeLimiter = new EmailCodeLimiter({
+        perIpLimit: config.emailCodeIpHourlyLimit,
+        globalLimit: config.emailCodeGlobalHourlyLimit,
+        clock,
+    });
     const storageCheckState = new Map();
 
     /** 清理过期的登录限制记录和验证码（由启动脚本定时调用） */
     function cleanupExpiredRecords() {
         loginLimiter.cleanup();
         emailService.cleanup();
+        emailCodeLimiter.cleanup();
     }
 
     async function enforceStorageLimits() {
@@ -253,6 +260,14 @@ export function createApp({
 
     // 发送邮箱验证码
     app.post('/api/email/send-code', async (req, res) => {
+        // 未开启邮箱验证时接口不可用，避免被拿来用站点的 SMTP 账号群发邮件
+        if (!config.requireEmailVerification) {
+            return res.status(404).json({
+                success: false,
+                message: '未开启邮箱验证',
+            });
+        }
+
         try {
             const { email } = req.body;
 
@@ -280,8 +295,28 @@ export function createApp({
                 });
             }
 
-            // 发送验证码
-            const result = await emailService.sendVerificationCode(email.trim());
+            // 按 IP 和全站每小时限次
+            const quota = emailCodeLimiter.acquire(getClientIp(req));
+            if (!quota.allowed) {
+                const waitMinutes = Math.max(1, Math.ceil(quota.retryAfterMs / 60000));
+                res.set('Retry-After', String(Math.ceil(quota.retryAfterMs / 1000)));
+                return res.status(429).json({
+                    success: false,
+                    message: quota.scope === 'ip'
+                        ? `发送验证码过于频繁，请 ${waitMinutes} 分钟后再试`
+                        : `站点验证码发送量已达上限，请 ${waitMinutes} 分钟后再试`,
+                    retryAfterSeconds: Math.ceil(quota.retryAfterMs / 1000),
+                });
+            }
+
+            // 发送验证码；发送失败（含同一邮箱冷却未到）不占用额度
+            let result;
+            try {
+                result = await emailService.sendVerificationCode(email.trim());
+            } catch (error) {
+                quota.release();
+                throw error;
+            }
             res.json(result);
 
         } catch (error) {

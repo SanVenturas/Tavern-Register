@@ -19,6 +19,21 @@ function parseBoolean(value) {
     return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on';
 }
 
+/**
+ * 解析正整数环境变量；未设置或无效时返回默认值
+ * @param {string|undefined} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+function parsePositiveInt(value, fallback) {
+    const raw = String(value ?? '').trim();
+    if (!/^\d+$/.test(raw)) {
+        return fallback;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return parsed > 0 ? parsed : fallback;
+}
+
 // OAuth 配置是可选的
 const OPTIONAL_OAUTH_ENV = [
     'GITHUB_CLIENT_ID',
@@ -117,6 +132,9 @@ export function loadConfig(env = process.env) {
         smtpPass: env.SMTP_PASS || '',
         smtpFrom: env.SMTP_FROM || '',
         siteName: env.SITE_NAME || 'TavernRegister',
+        // 发送验证码的频率限制（每小时），配置无效时回退到默认值
+        emailCodeIpHourlyLimit: parsePositiveInt(env.EMAIL_CODE_IP_HOURLY_LIMIT, 5),
+        emailCodeGlobalHourlyLimit: parsePositiveInt(env.EMAIL_CODE_GLOBAL_HOURLY_LIMIT, 100),
         // IP 限制配置
         enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
         // 可信代理：直接交给 Express 的 trust proxy，默认不信任任何转发头
