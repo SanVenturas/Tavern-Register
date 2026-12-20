@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { systemClock } from './clock.js';
 
@@ -46,12 +47,12 @@ export class EmailService {
     }
     
     /**
-     * 生成验证码
+     * 生成验证码（加密安全的随机数）
      */
     generateCode() {
         let code = '';
         for (let i = 0; i < CODE_LENGTH; i++) {
-            code += Math.floor(Math.random() * 10);
+            code += randomInt(10);
         }
         return code;
     }

@@ -8,8 +8,16 @@ import { createApp } from './app.js';
 const CLEANUP_INTERVAL = 60 * 60 * 1000; // 每小时清理过期记录
 const STORAGE_LIMIT_CHECK_INTERVAL = 60 * 1000; // 每分钟检查存储限额（各服务器再按自己的间隔节流）
 
-const config = loadConfig(process.env);
-const app = createApp({ config });
+let config;
+let app;
+try {
+    config = loadConfig(process.env);
+    app = createApp({ config });
+} catch (error) {
+    // 配置不安全或无效时（例如仍在使用默认管理员密码），打印原因并以非零状态退出
+    console.error(`TavernRegister 启动失败：${error.message}`);
+    process.exit(1);
+}
 const { cleanupExpiredRecords, enforceStorageLimits } = app.locals.maintenance;
 
 setInterval(() => {

@@ -53,6 +53,19 @@ http://localhost:3070/
 
 有关生产部署（systemd / pm2 / Nginx 反向代理）请参阅上文的“服务器部署”小节，其中包含 systemd 单元示例、pm2 启动方法以及 Nginx 配置片段。
 
+升级说明
+----
+
+从旧版本升级时，请先检查 `.env`：
+
+- **必须设置管理员密码和会话密钥。** `ADMIN_PANEL_PASSWORD` 未设置或仍为 `admin123`，或 `SESSION_SECRET` 未设置、仍为代码里的旧默认值或旧版 `.env.example` 里的示例值时，服务会拒绝启动，并在控制台打印需要修改的环境变量。会话密钥可用以下命令生成：
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+
+  更换会话密钥后，已登录的会话会失效，需要重新登录。
+
 配置说明
 ----
 
@@ -69,20 +82,22 @@ PORT=3070
 # 生产环境强烈建议填写实际域名，例如：https://register.example.com
 REGISTER_BASE_URL=https://register.example.com
 
-# Session 加密密钥
-# 建议修改为随机的长字符串以提高安全性
-SESSION_SECRET=1c3561585f573c24596d81af7dbc1c2a6e085378b9eb4a3fb4bdbd096dacf7b6
+# Session 加密密钥（必填）
+# 必须设置为你自己生成的随机长字符串，未设置或使用公开的默认值时服务拒绝启动。
+# 生成命令：node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+SESSION_SECRET=
 
 # 数据目录（可选）
 # 用户、邀请码、服务器记录保存的位置，默认为项目根目录下的 data/
 # DATA_DIR=/var/lib/tavern-register
 ```
 
-### 管理员与安全配置（可选）
+### 管理员与安全配置
 
 ```env
-# 管理员面板登录密码
-ADMIN_PANEL_PASSWORD=admin123
+# 管理员面板登录密码（必填）
+# 未设置或为旧默认值 admin123 时服务拒绝启动
+ADMIN_PANEL_PASSWORD=
 
 # 是否开启邀请码验证 (true/false)
 # 开启后用户注册必须提供有效邀请码
@@ -107,10 +122,10 @@ ADMIN_LOGIN_PATH=/admin/login
 # 管理员面板路径
 ADMIN_PANEL_PATH=/admin
 
-# 管理员登录最大重试次数
+# 登录最大重试次数（管理员登录按 IP 计数；用户登录按 IP 和用户名分别计数）。填错时回退到 5
 MAX_LOGIN_ATTEMPTS=5
 
-# 登录失败后的锁定时间（分钟）
+# 登录失败后的锁定时间（分钟）。填错时回退到 15
 LOGIN_LOCKOUT_TIME=15
 ```
 
@@ -132,7 +147,13 @@ SMTP_FROM=TavernRegister <noreply@example.com>  # 发件人显示名称和地址
 
 # 网站名称（用于邮件标题和内容）
 SITE_NAME=TavernRegister
+
+# 发送验证码的频率限制（可选），叠加在"同一邮箱 60 秒冷却"之上
+EMAIL_CODE_IP_HOURLY_LIMIT=5         # 每个 IP 每小时最多发送次数
+EMAIL_CODE_GLOBAL_HOURLY_LIMIT=100   # 全站每小时最多发送次数
 ```
+
+未开启邮箱验证时，发送验证码接口返回 404。
 
 #### 常见邮件服务商配置示例
 
@@ -289,7 +310,7 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
 ### 启用邀请码功能
 
 1. 在 `.env` 文件中设置 `REQUIRE_INVITE_CODE=true`
-2. 访问管理员面板（默认路径 `/admin`，默认密码：`admin123`）
+2. 访问管理员面板（默认路径 `/admin`，使用 `.env` 中设置的 `ADMIN_PANEL_PASSWORD` 登录）
 3. 在"邀请码管理"标签页创建邀请码
 4. 将邀请码分发给需要注册的用户
 5. 用户在注册时需要输入有效的邀请码才能完成注册
