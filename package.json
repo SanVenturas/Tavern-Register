@@ -6,7 +6,8 @@
   "description": "Self-contained registration portal for SillyTavern users without modifying the core server.",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
+    "dev": "nodemon src/server.js",
+    "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {
     "adm-zip": "^0.5.12",

@@ -1,7 +1,5 @@
 import nodemailer from 'nodemailer';
-
-// 验证码存储（内存存储，生产环境建议使用 Redis）
-const verificationCodes = new Map();
+import { systemClock } from './clock.js';
 
 // 验证码配置
 const CODE_LENGTH = 6;
@@ -12,8 +10,11 @@ const CODE_COOLDOWN = 60 * 1000; // 发送冷却时间 60秒
  * 邮箱验证服务
  */
 export class EmailService {
-    constructor(config) {
+    constructor(config, clock = systemClock) {
         this.config = config;
+        this.clock = clock;
+        // 验证码存储（内存存储，生产环境建议使用 Redis）
+        this.verificationCodes = new Map();
         this.transporter = null;
         
         // 只有配置了邮箱服务才初始化
@@ -60,13 +61,13 @@ export class EmailService {
      */
     canSendCode(email) {
         const normalizedEmail = email.toLowerCase().trim();
-        const existing = verificationCodes.get(normalizedEmail);
+        const existing = this.verificationCodes.get(normalizedEmail);
         
         if (!existing) {
             return { allowed: true };
         }
         
-        const now = Date.now();
+        const now = this.clock.now();
         const elapsed = now - existing.sentAt;
         
         if (elapsed < CODE_COOLDOWN) {
@@ -99,10 +100,10 @@ export class EmailService {
         
         // 生成验证码
         const code = this.generateCode();
-        const now = Date.now();
+        const now = this.clock.now();
         
         // 存储验证码
-        verificationCodes.set(normalizedEmail, {
+        this.verificationCodes.set(normalizedEmail, {
             code,
             sentAt: now,
             expiresAt: now + CODE_EXPIRE_TIME,
@@ -125,7 +126,7 @@ export class EmailService {
         } catch (error) {
             console.error(`[邮件发送失败] ${normalizedEmail}:`, error);
             // 发送失败时清除验证码记录
-            verificationCodes.delete(normalizedEmail);
+            this.verificationCodes.delete(normalizedEmail);
             throw new Error('验证码发送失败，请稍后重试');
         }
     }
@@ -136,23 +137,23 @@ export class EmailService {
     verifyCode(email, code) {
         try {
             const normalizedEmail = email.toLowerCase().trim();
-            const stored = verificationCodes.get(normalizedEmail);
+            const stored = this.verificationCodes.get(normalizedEmail);
             
             if (!stored) {
                 return { valid: false, message: '请先获取验证码' };
             }
             
-            const now = Date.now();
+            const now = this.clock.now();
             
             // 检查是否过期
             if (now > stored.expiresAt) {
-                verificationCodes.delete(normalizedEmail);
+                this.verificationCodes.delete(normalizedEmail);
                 return { valid: false, message: '验证码已过期，请重新获取' };
             }
             
             // 检查尝试次数（防止暴力破解）
             if (stored.attempts >= 5) {
-                verificationCodes.delete(normalizedEmail);
+                this.verificationCodes.delete(normalizedEmail);
                 return { valid: false, message: '验证码尝试次数过多，请重新获取' };
             }
             
@@ -163,7 +164,7 @@ export class EmailService {
             }
             
             // 验证成功，删除验证码
-            verificationCodes.delete(normalizedEmail);
+            this.verificationCodes.delete(normalizedEmail);
             return { valid: true };
         } catch (error) {
             console.error('Verify code error:', error);
@@ -232,15 +233,12 @@ export class EmailService {
     /**
      * 定期清理过期验证码
      */
-    static cleanup() {
-        const now = Date.now();
-        for (const [email, data] of verificationCodes.entries()) {
+    cleanup() {
+        const now = this.clock.now();
+        for (const [email, data] of this.verificationCodes.entries()) {
             if (now > data.expiresAt) {
-                verificationCodes.delete(email);
+                this.verificationCodes.delete(email);
             }
         }
     }
 }
-
-// 导出清理函数
-export const cleanupVerificationCodes = EmailService.cleanup;

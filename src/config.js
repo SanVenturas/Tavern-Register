@@ -1,6 +1,8 @@
-import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-dotenv.config();
+const DEFAULT_DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../data');
+const DEFAULT_SESSION_SECRET = 'tavern-register-secret-change-in-production';
 
 /**
  * 解析布尔值环境变量
@@ -15,27 +17,6 @@ function parseBoolean(value) {
     return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on';
 }
 
-// 管理员面板配置（可选）
-const ADMIN_PANEL_PASSWORD = process.env.ADMIN_PANEL_PASSWORD || 'admin123';
-const REQUIRE_INVITE_CODE = parseBoolean(process.env.REQUIRE_INVITE_CODE);
-const ADMIN_LOGIN_PATH = process.env.ADMIN_LOGIN_PATH || '/admin/login';
-const ADMIN_PANEL_PATH = process.env.ADMIN_PANEL_PATH || '/admin';
-const MAX_LOGIN_ATTEMPTS = parseInt(process.env.MAX_LOGIN_ATTEMPTS || '5', 10);
-const LOGIN_LOCKOUT_TIME = parseInt(process.env.LOGIN_LOCKOUT_TIME || '15', 10) * 60 * 1000; // 转换为毫秒
-
-// 邮箱验证配置
-const REQUIRE_EMAIL_VERIFICATION = parseBoolean(process.env.REQUIRE_EMAIL_VERIFICATION);
-const SMTP_HOST = process.env.SMTP_HOST || '';
-const SMTP_PORT = parseInt(process.env.SMTP_PORT || '465', 10);
-const SMTP_SECURE = process.env.SMTP_SECURE !== 'false'; // 默认为 true
-const SMTP_USER = process.env.SMTP_USER || '';
-const SMTP_PASS = process.env.SMTP_PASS || '';
-const SMTP_FROM = process.env.SMTP_FROM || '';
-const SITE_NAME = process.env.SITE_NAME || 'TavernRegister';
-
-// IP 注册限制配置
-const ENABLE_IP_LIMIT = parseBoolean(process.env.ENABLE_IP_LIMIT);
-
 // OAuth 配置是可选的
 const OPTIONAL_OAUTH_ENV = [
     'GITHUB_CLIENT_ID',
@@ -49,17 +30,21 @@ const OPTIONAL_OAUTH_ENV = [
     'LINUXDO_USERINFO_URL',
 ];
 
-export function loadConfig() {
+/**
+ * 从环境变量构建配置。传入 env 而不是直接读取 process.env，便于测试构造配置。
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function loadConfig(env = process.env) {
     // 端口配置（仍然必填且需要合法）
-    const port = Number.parseInt(process.env.PORT ?? '3070', 10);
+    const port = Number.parseInt(env.PORT ?? '3070', 10);
 
     if (!Number.isFinite(port) || port <= 0) {
         throw new Error('PORT 必须是大于 0 的数字');
     }
 
-    const baseUrlEnv = process.env.SILLYTAVERN_BASE_URL ?? '';
-    const adminHandleEnv = process.env.SILLYTAVERN_ADMIN_HANDLE ?? '';
-    const adminPasswordEnv = process.env.SILLYTAVERN_ADMIN_PASSWORD ?? '';
+    const baseUrlEnv = env.SILLYTAVERN_BASE_URL ?? '';
+    const adminHandleEnv = env.SILLYTAVERN_ADMIN_HANDLE ?? '';
+    const adminPasswordEnv = env.SILLYTAVERN_ADMIN_PASSWORD ?? '';
 
     // 兼容旧版本：如果配置了 SILLYTAVERN_BASE_URL，则继续解析；否则改为可选
     let baseUrl;
@@ -77,13 +62,13 @@ export function loadConfig() {
         baseUrl = `http://localhost:${port}`;
     }
 
-    const listenHostEnv = process.env.LISTEN_HOST ?? process.env.HOST ?? '0.0.0.0';
+    const listenHostEnv = env.LISTEN_HOST ?? env.HOST ?? '0.0.0.0';
     const listenHost = listenHostEnv.trim() || '0.0.0.0';
 
     // 收集 OAuth 配置
     const oauthConfig = {};
     for (const key of OPTIONAL_OAUTH_ENV) {
-        const value = process.env[key];
+        const value = env[key];
         if (value && value.trim()) {
             oauthConfig[key] = value.trim();
         }
@@ -91,39 +76,47 @@ export function loadConfig() {
 
     // 收集 OAuth 启用状态
     const oauthEnabled = {
-        github: parseBoolean(process.env.ENABLE_GITHUB_OAUTH),
-        discord: parseBoolean(process.env.ENABLE_DISCORD_OAUTH),
-        linuxdo: parseBoolean(process.env.ENABLE_LINUXDO_OAUTH),
+        github: parseBoolean(env.ENABLE_GITHUB_OAUTH),
+        discord: parseBoolean(env.ENABLE_DISCORD_OAUTH),
+        linuxdo: parseBoolean(env.ENABLE_LINUXDO_OAUTH),
     };
 
     // 获取基础 URL（用于 OAuth 回调）
-    const baseRegisterUrl = process.env.REGISTER_BASE_URL || `http://localhost:${port}`;
+    const baseRegisterUrl = env.REGISTER_BASE_URL || `http://localhost:${port}`;
+
+    const nodeEnv = env.NODE_ENV || '';
 
     return {
         port,
+        // 数据目录：可通过 DATA_DIR 配置，默认仍为项目根目录下的 data/
+        dataDir: env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR,
+        nodeEnv,
+        sessionSecret: env.SESSION_SECRET || DEFAULT_SESSION_SECRET,
+        usingDefaultSessionSecret: !env.SESSION_SECRET || env.SESSION_SECRET === DEFAULT_SESSION_SECRET,
+        cookieSecure: nodeEnv === 'production' || env.FORCE_HTTPS === 'true',
         host: listenHost,
         baseUrl,
         baseRegisterUrl,
         adminHandle: adminHandleEnv.trim(),
         adminPassword: adminPasswordEnv,
-        adminPanelPassword: ADMIN_PANEL_PASSWORD,
-        requireInviteCode: REQUIRE_INVITE_CODE,
-        adminLoginPath: ADMIN_LOGIN_PATH,
-        adminPanelPath: ADMIN_PANEL_PATH,
-        maxLoginAttempts: MAX_LOGIN_ATTEMPTS,
-        loginLockoutTime: LOGIN_LOCKOUT_TIME,
+        adminPanelPassword: env.ADMIN_PANEL_PASSWORD || 'admin123',
+        requireInviteCode: parseBoolean(env.REQUIRE_INVITE_CODE),
+        adminLoginPath: env.ADMIN_LOGIN_PATH || '/admin/login',
+        adminPanelPath: env.ADMIN_PANEL_PATH || '/admin',
+        maxLoginAttempts: parseInt(env.MAX_LOGIN_ATTEMPTS || '5', 10),
+        loginLockoutTime: parseInt(env.LOGIN_LOCKOUT_TIME || '15', 10) * 60 * 1000, // 转换为毫秒
         oauthEnabled,
         // 邮箱验证配置
-        requireEmailVerification: REQUIRE_EMAIL_VERIFICATION,
-        smtpHost: SMTP_HOST,
-        smtpPort: SMTP_PORT,
-        smtpSecure: SMTP_SECURE,
-        smtpUser: SMTP_USER,
-        smtpPass: SMTP_PASS,
-        smtpFrom: SMTP_FROM,
-        siteName: SITE_NAME,
+        requireEmailVerification: parseBoolean(env.REQUIRE_EMAIL_VERIFICATION),
+        smtpHost: env.SMTP_HOST || '',
+        smtpPort: parseInt(env.SMTP_PORT || '465', 10),
+        smtpSecure: env.SMTP_SECURE !== 'false', // 默认为 true
+        smtpUser: env.SMTP_USER || '',
+        smtpPass: env.SMTP_PASS || '',
+        smtpFrom: env.SMTP_FROM || '',
+        siteName: env.SITE_NAME || 'TavernRegister',
         // IP 限制配置
-        enableIpLimit: ENABLE_IP_LIMIT,
+        enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
         ...oauthConfig,
     };
 }
