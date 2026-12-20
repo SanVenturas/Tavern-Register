@@ -96,12 +96,15 @@ export function createApp({
     }
     const dataStore = new DataStore(config.dataDir, clock);
     const inviteCodeService = new InviteCodeService(dataStore);
-    const loginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+    const adminLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
+    // 用户登录：键为 ip:<IP> 和 user:<用户名>，两者任一达到上限都会锁定
+    const userLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
     const storageCheckState = new Map();
 
     /** 清理过期的登录限制记录和验证码（由启动脚本定时调用） */
     function cleanupExpiredRecords() {
-        loginLimiter.cleanup();
+        adminLoginLimiter.cleanup();
+        userLoginLimiter.cleanup();
         emailService.cleanup();
     }
 
@@ -311,7 +314,43 @@ export function createApp({
         res.sendFile(loginHtmlPath);
     });
 
-    app.post('/api/login', (req, res) => {
+    /** 登录被锁定时的统一响应：429，提示还要等几分钟 */
+    function sendLoginLocked(res, checkResult) {
+        const lockMinutes = checkResult.lockMinutes || Math.ceil((checkResult.lockUntil.getTime() - clock.now()) / 60000);
+        return res.status(429).json({
+            success: false,
+            message: `登录尝试次数过多，请 ${lockMinutes} 分钟后再试`,
+            lockUntil: checkResult.lockUntil,
+        });
+    }
+
+    /**
+     * 用户登录限流：按客户端 IP 和用户名分别计数，任一被锁定就拒绝。
+     * 结果按响应状态记账：401 记一次失败，200 清除该 IP 和该用户名的失败计数。
+     */
+    function throttleUserLogin(req, res, next) {
+        const keys = [`ip:${getClientIp(req)}`];
+        const handle = typeof req.body?.handle === 'string' ? normalizeHandle(req.body.handle) : '';
+        if (handle) {
+            keys.push(`user:${handle}`);
+        }
+
+        const blocked = keys.map(key => userLoginLimiter.check(key)).find(result => !result.allowed);
+        if (blocked) {
+            return sendLoginLocked(res, blocked);
+        }
+
+        res.on('finish', () => {
+            if (res.statusCode === 401) {
+                keys.forEach(key => userLoginLimiter.recordFailure(key));
+            } else if (res.statusCode === 200) {
+                keys.forEach(key => userLoginLimiter.clear(key));
+            }
+        });
+        next();
+    }
+
+    app.post('/api/login', throttleUserLogin, (req, res) => {
         const { handle, password } = req.body;
         if (!handle || !password) {
             return res.status(400).json({ success: false, message: '用户名和密码不能为空' });
@@ -1224,19 +1263,14 @@ export function createApp({
         const clientIp = getClientIp(req);
 
         // 检查登录限制
-        const checkResult = loginLimiter.check(clientIp);
+        const checkResult = adminLoginLimiter.check(clientIp);
         if (!checkResult.allowed) {
-            const lockMinutes = checkResult.lockMinutes || Math.ceil((checkResult.lockUntil.getTime() - clock.now()) / 60000);
-            return res.status(429).json({
-                success: false,
-                message: `登录尝试次数过多，请 ${lockMinutes} 分钟后再试`,
-                lockUntil: checkResult.lockUntil,
-            });
+            return sendLoginLocked(res, checkResult);
         }
 
         if (verifyAdminPassword(password, config.adminPanelPassword)) {
             // 登录成功，清除失败记录
-            loginLimiter.clear(clientIp);
+            adminLoginLimiter.clear(clientIp);
             req.session.isAdmin = true;
 
             const adminPanelPath = config.adminPanelPath || '/admin';
@@ -1248,7 +1282,7 @@ export function createApp({
             });
         } else {
             // 登录失败，记录失败尝试
-            loginLimiter.recordFailure(clientIp);
+            adminLoginLimiter.recordFailure(clientIp);
             const remaining = checkResult.remainingAttempts - 1;
             res.status(401).json({
                 success: false,

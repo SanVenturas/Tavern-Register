@@ -107,10 +107,10 @@ ADMIN_LOGIN_PATH=/admin/login
 # 管理员面板路径
 ADMIN_PANEL_PATH=/admin
 
-# 管理员登录最大重试次数
+# 登录最大重试次数（管理员登录按 IP 计数；用户登录按 IP 和用户名分别计数）。填错时回退到 5
 MAX_LOGIN_ATTEMPTS=5
 
-# 登录失败后的锁定时间（分钟）
+# 登录失败后的锁定时间（分钟）。填错时回退到 15
 LOGIN_LOCKOUT_TIME=15
 ```
 
