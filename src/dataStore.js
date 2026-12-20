@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { systemClock } from './clock.js';
+import { hashPassword, isPasswordHash } from './passwords.js';
 
 /**
  * 读取 JSON 文件
@@ -33,6 +34,15 @@ function writeJsonFile(filePath, data) {
         console.error(`写入文件失败 ${filePath}:`, error);
         throw error;
     }
+}
+
+/** 比较用的 IP：去掉 IPv4 映射前缀，空值视为 unknown */
+function normalizeStoredIp(ip) {
+    const value = String(ip ?? '').trim();
+    if (!value) {
+        return 'unknown';
+    }
+    return value.replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, '$1');
 }
 
 /**
@@ -96,11 +106,41 @@ export class DataStore {
     }
 
     /**
+     * 一次性迁移：把旧版本数据文件里以明文保存的密码改存成哈希。
+     * 没有明文密码时不写文件。
+     * @returns {number} 迁移的用户数
+     */
+    hashPlaintextPasswords() {
+        const users = readJsonFile(this.usersFile, []);
+        let migrated = 0;
+        for (const user of users) {
+            if (typeof user.password === 'string' && user.password && !isPasswordHash(user.password)) {
+                user.password = hashPassword(user.password);
+                migrated += 1;
+            }
+        }
+        if (migrated) {
+            writeJsonFile(this.usersFile, users);
+        }
+        return migrated;
+    }
+
+    /**
      * 删除用户
      */
     deleteUser(handle) {
         const users = readJsonFile(this.usersFile, []);
         const filtered = users.filter(u => u.handle !== handle);
+        writeJsonFile(this.usersFile, filtered);
+        return filtered.length < users.length;
+    }
+
+    /**
+     * 按记录 id 删除一条用户记录（用于撤销刚建的档，不会误删同名的其他记录）
+     */
+    deleteUserById(id) {
+        const users = readJsonFile(this.usersFile, []);
+        const filtered = users.filter(u => u.id !== id);
         writeJsonFile(this.usersFile, filtered);
         return filtered.length < users.length;
     }
@@ -121,6 +161,15 @@ export class DataStore {
     }
 
     /**
+     * 根据"OAuth 提供商 + 提供商用户 ID"获取用户
+     */
+    getUserByOAuthIdentity(provider, oauthId) {
+        if (!provider || !oauthId) return null;
+        const users = readJsonFile(this.usersFile, []);
+        return users.find(u => u.oauthProvider === provider && u.oauthId != null && String(u.oauthId) === String(oauthId)) || null;
+    }
+
+    /**
      * 根据邮箱获取用户
      */
     getUserByEmail(email) {
@@ -131,25 +180,18 @@ export class DataStore {
     }
 
     /**
-     * 根据 IP 获取用户列表（用于检查 IP 是否已注册）
-     */
-    getUsersByIp(ip) {
-        if (!ip) return [];
-        const users = readJsonFile(this.usersFile, []);
-        return users.filter(u => u.ip === ip);
-    }
-
-    /**
-     * 检查 IP 是否已注册过（排除 pending 状态）
+     * 检查该 IP 是否已注册过账号（包括还没选服的账号），用于"每个 IP 只能注册一次"。
+     * 只豁免本机地址（127.0.0.1、::1，方便本地调试）。无法识别的 IP（unknown）不豁免，
+     * 所有 unknown 共用一个名额，伪造无效的转发头无法绕过限制。
+     * 旧数据里以 ::ffff: 开头的 IPv4 映射地址按 IPv4 比较。
      */
     hasIpRegistered(ip) {
-        if (!ip || ip === 'unknown' || ip === '127.0.0.1' || ip === '::1') {
-            // 本地环境不限制
+        const key = normalizeStoredIp(ip);
+        if (key === '127.0.0.1' || key === '::1') {
             return false;
         }
-        const users = this.getUsersByIp(ip);
-        // 只检查已激活的用户
-        return users.some(u => u.registrationStatus === 'active');
+        const users = readJsonFile(this.usersFile, []);
+        return users.some(u => u.ip != null && normalizeStoredIp(u.ip) === key);
     }
 
     /**
@@ -283,79 +325,43 @@ export class DataStore {
     }
 
     /**
+     * 检查邀请码此刻能否使用。不存在、已用完、已停用、已过期分别给出对应的错误。
+     * 用完的码会被自动停用，所以先判断"已用完"，再判断"已停用"。
+     */
+    checkInviteCode(inviteCode) {
+        if (!inviteCode) {
+            return { valid: false, message: '邀请码不存在' };
+        }
+        if (inviteCode.usedCount >= inviteCode.maxUses) {
+            return { valid: false, message: '邀请码已用完' };
+        }
+        if (!inviteCode.isActive) {
+            return { valid: false, message: '邀请码已停用' };
+        }
+        if (inviteCode.expiresAt && new Date(inviteCode.expiresAt).getTime() < this.clock.now()) {
+            return { valid: false, message: '邀请码已过期' };
+        }
+        return { valid: true, inviteCode };
+    }
+
+    /**
      * 验证邀请码（仅查询，不修改）
      */
     validateInviteCode(code) {
         const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return { valid: false, message: '邀请码不存在或已失效' };
-        }
-
-        if (inviteCode.expiresAt) {
-            const expiresAt = new Date(inviteCode.expiresAt);
-            if (expiresAt.getTime() < this.clock.now()) {
-                return { valid: false, message: '邀请码已过期' };
-            }
-        }
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            return { valid: false, message: '邀请码使用次数已达上限' };
-        }
-
-        return { valid: true, inviteCode };
+        return this.checkInviteCode(codes.find(c => c.code === code));
     }
 
     /**
-     * 原子地验证并消耗邀请码，防止并发请求重复使用同一邀请码
+     * 原子地扣减一次邀请码：在同一次同步的读-改-写里重新检查并扣减，
+     * 此刻已不可用（例如被并发请求用完）时不做任何修改并返回原因。
      */
-    validateAndUseInviteCode(code, usedBy) {
+    consumeInviteCode(code, usedBy) {
         const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return { valid: false, message: '邀请码不存在或已失效' };
-        }
-
-        if (inviteCode.expiresAt) {
-            const expiresAt = new Date(inviteCode.expiresAt);
-            if (expiresAt.getTime() < this.clock.now()) {
-                return { valid: false, message: '邀请码已过期' };
-            }
-        }
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            return { valid: false, message: '邀请码使用次数已达上限' };
-        }
-
-        // 验证通过，原子地消耗
-        inviteCode.usedCount += 1;
-        if (!inviteCode.usedBy) {
-            inviteCode.usedBy = [];
-        }
-        inviteCode.usedBy.push({
-            handle: usedBy,
-            usedAt: this.nowIso(),
-        });
-
-        if (inviteCode.usedCount >= inviteCode.maxUses) {
-            inviteCode.isActive = false;
-        }
-
-        writeJsonFile(this.inviteCodesFile, codes);
-        return { valid: true, inviteCode };
-    }
-
-    /**
-     * 使用邀请码（保留供向后兼容，推荐使用 validateAndUseInviteCode）
-     */
-    useInviteCode(code, usedBy) {
-        const codes = readJsonFile(this.inviteCodesFile, []);
-        const inviteCode = codes.find(c => c.code === code && c.isActive);
-
-        if (!inviteCode) {
-            return false;
+        const inviteCode = codes.find(c => c.code === code);
+        const check = this.checkInviteCode(inviteCode);
+        if (!check.valid) {
+            return check;
         }
 
         inviteCode.usedCount += 1;
@@ -372,7 +378,7 @@ export class DataStore {
         }
 
         writeJsonFile(this.inviteCodesFile, codes);
-        return true;
+        return { valid: true, inviteCode };
     }
 
     /**

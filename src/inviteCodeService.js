@@ -56,24 +56,17 @@ export class InviteCodeService {
     }
 
     /**
-     * 验证邀请码（仅查询）
+     * 验证邀请码（仅查询，不扣次数）
      */
     validate(code) {
         return this.dataStore.validateInviteCode(code);
     }
 
     /**
-     * 原子地验证并消耗邀请码
+     * 原子地重新检查并扣减一次邀请码。只应在注册真正成功（本地建档成功）后调用。
      */
-    validateAndUse(code, usedBy) {
-        return this.dataStore.validateAndUseInviteCode(code, usedBy);
-    }
-
-    /**
-     * 使用邀请码（保留向后兼容）
-     */
-    use(code, usedBy) {
-        return this.dataStore.useInviteCode(code, usedBy);
+    consume(code, usedBy) {
+        return this.dataStore.consumeInviteCode(code, usedBy);
     }
 }
 

@@ -145,8 +145,5 @@ export function createFakeOAuthService() {
         async getUserInfo() {
             return { ...nextUser };
         },
-        getDefaultPassword() {
-            return '123456';
-        },
     };
 }

@@ -12,7 +12,7 @@ TavernRegister 是一个极简的独立注册门户，可在不修改 SillyTaver
    - **OAuth 一键注册**：通过 GitHub、Discord 或 Linux.do 账号一键注册
 3. 注册时将提交的显示名称、用户标识、密码发送到 SillyTavern。
 4. 调用 `/api/users/create` 创建账号，并返回登录入口信息。
-5. 使用默认密码（123456）注册的用户会收到提示，要求登录后第一时间修改密码。
+5. 没有设置密码的用户（包括所有 OAuth 一键注册的用户）由系统生成随机密码，注册成功时只展示一次，请用户保存后尽快修改。
 
 快速开始（使用仓库内启动脚本）
 ----
@@ -53,6 +53,28 @@ http://localhost:3070/
 
 有关生产部署（systemd / pm2 / Nginx 反向代理）请参阅上文的“服务器部署”小节，其中包含 systemd 单元示例、pm2 启动方法以及 Nginx 配置片段。
 
+升级说明
+----
+
+从旧版本升级时，请先检查 `.env`：
+
+- **必须设置管理员密码和会话密钥。** `ADMIN_PANEL_PASSWORD` 未设置或仍为 `admin123`，或 `SESSION_SECRET` 未设置、仍为代码里的旧默认值或旧版 `.env.example` 里的示例值时，服务会拒绝启动，并在控制台打印需要修改的环境变量。会话密钥可用以下命令生成：
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+
+  更换会话密钥后，已登录的会话会失效，需要重新登录。
+
+- **部署在反向代理后面的，必须配置 `TRUSTED_PROXY`。** 旧版本无条件信任 `X-Forwarded-For`，新版本默认不信任。反向代理后面没有配置 `TRUSTED_PROXY` 时，每个访客看起来都是代理本身（例如 127.0.0.1），后果是：
+  - 任何人连续输错 `MAX_LOGIN_ATTEMPTS` 次用户密码，**所有用户**的登录都会被锁定 `LOGIN_LOCKOUT_TIME` 分钟；管理员登录同理；
+  - 开启邮箱验证时，**全站**每小时只能发出 `EMAIL_CODE_IP_HOURLY_LIMIT` 个验证码；
+  - 开启 IP 限制时，代理地址若是 127.0.0.1 / ::1 则限制形同虚设，否则全站只能注册一个账号。
+
+  服务收到 `X-Forwarded-For` 却没有配置可信代理时，会在控制台打印一次提醒。配置方法见下文"反向代理与可信代理"。
+
+- **明文密码会在启动时自动改存为哈希。** 旧版本的 `users.json` 以明文保存密码（OAuth 用户统一是 `123456`）。升级后第一次启动时，服务会把所有明文密码改存成 scrypt 加盐哈希，并在控制台打印迁移了多少个用户。用户仍用原密码登录，无需任何操作。迁移不可逆，建议升级前先备份 `users.json`。
+
 配置说明
 ----
 
@@ -69,20 +91,22 @@ PORT=3070
 # 生产环境强烈建议填写实际域名，例如：https://register.example.com
 REGISTER_BASE_URL=https://register.example.com
 
-# Session 加密密钥
-# 建议修改为随机的长字符串以提高安全性
-SESSION_SECRET=1c3561585f573c24596d81af7dbc1c2a6e085378b9eb4a3fb4bdbd096dacf7b6
+# Session 加密密钥（必填）
+# 必须设置为你自己生成的随机长字符串，未设置或使用公开的默认值时服务拒绝启动。
+# 生成命令：node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+SESSION_SECRET=
 
 # 数据目录（可选）
 # 用户、邀请码、服务器记录保存的位置，默认为项目根目录下的 data/
 # DATA_DIR=/var/lib/tavern-register
 ```
 
-### 管理员与安全配置（可选）
+### 管理员与安全配置
 
 ```env
-# 管理员面板登录密码
-ADMIN_PANEL_PASSWORD=admin123
+# 管理员面板登录密码（必填）
+# 未设置或为旧默认值 admin123 时服务拒绝启动
+ADMIN_PANEL_PASSWORD=
 
 # 是否开启邀请码验证 (true/false)
 # 开启后用户注册必须提供有效邀请码
@@ -96,6 +120,10 @@ REQUIRE_EMAIL_VERIFICATION=false
 # 开启后每个 IP 地址只能注册一次，防止批量刷号
 ENABLE_IP_LIMIT=false
 
+# 可信代理（可选，部署在反向代理后面时必须配置，详见下文"反向代理与可信代理"）
+# 默认不信任任何 X-Forwarded-For 转发头，只用 TCP 连接的对端地址作为客户端 IP
+# TRUSTED_PROXY=loopback
+
 # 管理员登录页面路径
 # 建议修改此路径以防止暴力破解扫描，例如：/my-secret-login
 ADMIN_LOGIN_PATH=/admin/login
@@ -103,10 +131,10 @@ ADMIN_LOGIN_PATH=/admin/login
 # 管理员面板路径
 ADMIN_PANEL_PATH=/admin
 
-# 管理员登录最大重试次数
+# 登录最大重试次数（管理员登录按 IP 计数；用户登录按 IP 和用户名分别计数）。填错时回退到 5
 MAX_LOGIN_ATTEMPTS=5
 
-# 登录失败后的锁定时间（分钟）
+# 登录失败后的锁定时间（分钟）。填错时回退到 15
 LOGIN_LOCKOUT_TIME=15
 ```
 
@@ -128,7 +156,13 @@ SMTP_FROM=TavernRegister <noreply@example.com>  # 发件人显示名称和地址
 
 # 网站名称（用于邮件标题和内容）
 SITE_NAME=TavernRegister
+
+# 发送验证码的频率限制（可选），叠加在"同一邮箱 60 秒冷却"之上
+EMAIL_CODE_IP_HOURLY_LIMIT=5         # 每个 IP 每小时最多发送次数
+EMAIL_CODE_GLOBAL_HOURLY_LIMIT=100   # 全站每小时最多发送次数
 ```
+
+未开启邮箱验证时，发送验证码接口返回 404。
 
 #### 常见邮件服务商配置示例
 
@@ -285,7 +319,7 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
 ### 启用邀请码功能
 
 1. 在 `.env` 文件中设置 `REQUIRE_INVITE_CODE=true`
-2. 访问管理员面板（默认路径 `/admin`，默认密码：`admin123`）
+2. 访问管理员面板（默认路径 `/admin`，使用 `.env` 中设置的 `ADMIN_PANEL_PASSWORD` 登录）
 3. 在"邀请码管理"标签页创建邀请码
 4. 将邀请码分发给需要注册的用户
 5. 用户在注册时需要输入有效的邀请码才能完成注册
@@ -312,15 +346,48 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
    MAX_LOGIN_ATTEMPTS=3        # 减少最大尝试次数
    LOGIN_LOCKOUT_TIME=30       # 增加锁定时间（分钟）
    ```
-   系统会自动限制登录尝试次数，超过限制后锁定 IP 地址。
+   系统会自动限制登录尝试次数，超过限制后锁定。管理员登录按 IP 锁定；用户登录按 IP 和用户名分别计数，任一达到上限都会锁定。注意按用户名计数意味着任何人都能对一个已知用户名连续输错密码，让该账号暂时无法登录（锁定时间到后自动解除），这是为了防止针对单个账号换着 IP 暴力破解。
 
 4. **使用 HTTPS**：在生产环境中使用 HTTPS 加密传输，保护密码安全。
 
+### 反向代理与可信代理
+
+注册时的"每个 IP 只能注册一次"、管理员登录锁定，以及用户列表里显示的 IP，都依赖正确的客户端 IP。客户端 IP 统一由 `TRUSTED_PROXY` 决定，取值直接交给 Express 的 [`trust proxy`](https://expressjs.com/en/guide/behind-proxies.html) 设置：
+
+- **不设置（默认）**：不信任任何转发头，客户端 IP 就是 TCP 连接的对端地址。访客自己伪造的 `X-Forwarded-For` 不会生效。
+- **IP / 子网 / 预设名**：只信任来自这些地址的代理所给出的转发头，多个值用逗号分隔。预设名有 `loopback`（127.0.0.1/8、::1）、`linklocal`、`uniquelocal`。
+- **数字**：信任最靠近本服务的 N 层代理，例如 `TRUSTED_PROXY=1`。
+- `true`：信任所有转发头。只有在本服务根本无法被直接访问时才可以这样配置，否则任何人都能伪造 IP。
+
+常见部署方式：
+
+```env
+# Nginx / Caddy 与 TavernRegister 在同一台机器上
+TRUSTED_PROXY=loopback
+
+# 反向代理在内网的另一台机器上
+TRUSTED_PROXY=10.0.0.5
+
+# Cloudflare → Nginx（本机）→ TavernRegister：经过两层代理
+TRUSTED_PROXY=2
+```
+
+反向代理需要把真实客户端地址写进 `X-Forwarded-For`，以 Nginx 为例：
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+> **升级提示**：旧版本会无条件信任 `X-Forwarded-For`，升级后默认不再信任。部署在反向代理后面却没有配置 `TRUSTED_PROXY` 时，详见上文"升级说明"。
+
+转发头里不是合法 IP 的值（例如一段 HTML）一律记为 `unknown`。开启 IP 限制时，`unknown` 不会被豁免：所有无法识别的 IP 共用一个注册名额。
+
 重要约束
 ----
-- 密码可以为空，留空时将使用默认密码 `123456`。
-- 使用默认密码注册的用户会收到提示，要求登录后第一时间修改密码。
-- OAuth 一键注册的用户将自动使用默认密码 `123456`。
+- 不再有默认密码 `123456`。手动注册时密码可以留空，留空时由系统生成高强度随机密码；OAuth 一键注册的用户同样由系统生成随机密码。
+- 随机密码只显示这一次：手动注册和在 OAuth 验证页完成注册的用户，在注册成功的弹窗里看到；直接通过第三方登录注册的用户（没有验证页），在第一次打开选服页时看到。刷新或再次打开页面后不再显示，请用户及时保存，登录后尽快修改。
+- 本地数据文件只保存密码的 scrypt 加盐哈希。选服前远程注册所需的明文密码只暂存在服务端会话里，远程注册成功后即删除。如果会话已过期，手动注册的用户用自己的密码重新登录后即可继续选服，OAuth 用户需要重新走一遍第三方登录（系统会重新生成密码）。密码首尾的空格在注册、登录和选服时都会被去掉。
+- 本地账号密码登录只对手动注册的用户开放，OAuth 用户请通过对应的第三方登录入口登录。
 - 如果启用了邀请码功能（`REQUIRE_INVITE_CODE=true`），所有注册方式都需要有效的邀请码。
 - 如果启用了邮箱验证功能（`REQUIRE_EMAIL_VERIFICATION=true`）：
   - 用户注册时需要验证邮箱
@@ -328,8 +395,9 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
   - 邮箱地址会同步上传到 SillyTavern 服务器
   - 验证码有效期为 10 分钟，发送间隔为 60 秒
 - 如果启用了 IP 限制功能（`ENABLE_IP_LIMIT=true`）：
-  - 每个 IP 地址只能注册一个账号
-  - 本地地址（127.0.0.1、::1）不受此限制
+  - 每个 IP 地址只能注册一个账号，还没选服的账号也占用名额
+  - 只有本机地址（127.0.0.1、::1）不受此限制，方便本地调试；无法识别的 IP（`unknown`）共用一个名额
+  - 部署在反向代理后面时必须配置 `TRUSTED_PROXY`，否则所有访客都会被识别成代理的地址
 - 用户注册信息会保存在数据目录（默认 `data/`，可用 `DATA_DIR` 修改）下的 `users.json` 文件中。
 - 邀请码信息会保存在数据目录下的 `invite-codes.json` 文件中。
 - SillyTavern 基础信息通过官方 API 操作，不直接改动酒馆的数据文件。

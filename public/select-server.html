@@ -13,7 +13,10 @@
             <div class="header">
                 <h1>选择服务器</h1>
                 <p>请选择一个 SillyTavern 服务器以完成注册。</p>
-                <p>如果使用的第三方登录的用户密码默认为123456，请登录后第一时间修改密码。</p>
+                <div id="generated-password-notice" class="server-announcement" style="display: none;">
+                    <strong>系统为您生成的 SillyTavern 密码（只显示这一次，刷新后不再显示，请立即保存）：</strong>
+                    <code id="generated-password" style="user-select: all; word-break: break-all;"></code>
+                </div>
             </div>
 
             <div id="loading" style="text-align: center; padding: 2rem;">
@@ -62,6 +65,11 @@
                     userDisplay.className = 'user-display';
                     userDisplay.textContent = `当前用户：${currentUser.handle}`;
                     header.appendChild(userDisplay);
+
+                    if (currentUser.generatedPassword) {
+                        document.getElementById('generated-password').textContent = currentUser.generatedPassword;
+                        document.getElementById('generated-password-notice').style.display = 'block';
+                    }
                 }
             } catch (e) {
                 console.error('Failed to check user status', e);
@@ -265,9 +273,9 @@
             selectServer(serverId);
         }
 
-        async function selectServer(serverId) {
+        async function selectServer(serverId, password) {
             const status = document.getElementById('status');
-            if (!confirm('确定要绑定到此服务器吗？绑定后无法自行更改。')) {
+            if (password === undefined && !confirm('确定要绑定到此服务器吗？绑定后无法自行更改。')) {
                 return;
             }
 
@@ -278,9 +286,30 @@
                 const response = await fetch('/api/users/bind-server', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ serverId })
+                    body: JSON.stringify(password === undefined ? { serverId } : { serverId, password })
                 });
                 const data = await response.json();
+
+                // 会话过期，注册时暂存的密码已丢失：手动用户重新设置密码后重试
+                if (data.needsPassword) {
+                    const newPassword = prompt(`${data.message || '会话已过期'}\n请输入新的 SillyTavern 密码：`);
+                    if (newPassword && newPassword.trim()) {
+                        return selectServer(serverId, newPassword.trim());
+                    }
+                    status.textContent = data.message || '需要重新设置密码';
+                    status.className = 'status-error';
+                    return;
+                }
+
+                // OAuth 用户需要重新走一遍第三方登录，系统会重新生成密码
+                if (data.needsOAuth) {
+                    status.textContent = data.message || '会话已过期，请重新通过第三方登录';
+                    status.className = 'status-error';
+                    setTimeout(() => {
+                        window.location.href = '/login';
+                    }, 3000);
+                    return;
+                }
 
                 if (data.success) {
                     status.textContent = '绑定成功！正在跳转...';
