@@ -17,6 +17,19 @@ function parseBoolean(value) {
     return normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on';
 }
 
+/**
+ * 解析正数配置；缺省或无效（非数字、<= 0）时回退到默认值
+ * @param {string|undefined} value
+ * @param {number} fallback
+ */
+function parsePositiveNumber(value, fallback) {
+    if (value === undefined || String(value).trim() === '') {
+        return fallback;
+    }
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+}
+
 // OAuth 配置是可选的
 const OPTIONAL_OAUTH_ENV = [
     'GITHUB_CLIENT_ID',
@@ -86,10 +99,12 @@ export function loadConfig(env = process.env) {
 
     const nodeEnv = env.NODE_ENV || '';
 
+    const dataDir = env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR;
+
     return {
         port,
         // 数据目录：可通过 DATA_DIR 配置，默认仍为项目根目录下的 data/
-        dataDir: env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR,
+        dataDir,
         nodeEnv,
         sessionSecret: env.SESSION_SECRET || DEFAULT_SESSION_SECRET,
         usingDefaultSessionSecret: !env.SESSION_SECRET || env.SESSION_SECRET === DEFAULT_SESSION_SECRET,
@@ -115,6 +130,12 @@ export function loadConfig(env = process.env) {
         smtpPass: env.SMTP_PASS || '',
         smtpFrom: env.SMTP_FROM || '',
         siteName: env.SITE_NAME || 'TavernRegister',
+        // 备份上传的暂存目录（处理结束后文件即被删除）
+        backupUploadDir: path.join(dataDir, 'uploads'),
+        // 备份恢复上限
+        backupMaxUploadBytes: Math.floor(parsePositiveNumber(env.BACKUP_MAX_UPLOAD_MB, 200) * 1024 * 1024),
+        backupMaxEntries: Math.floor(parsePositiveNumber(env.BACKUP_MAX_ENTRIES, 20000)),
+        backupMaxUncompressedBytes: Math.floor(parsePositiveNumber(env.BACKUP_MAX_UNCOMPRESSED_MB, 2048) * 1024 * 1024),
         // IP 限制配置
         enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
         ...oauthConfig,

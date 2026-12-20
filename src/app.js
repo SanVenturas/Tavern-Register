@@ -2,9 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import session from 'express-session';
 import multer from 'multer';
-import AdmZip from 'adm-zip';
 import path from 'node:path';
-import os from 'node:os';
 import { promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +17,7 @@ import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
+import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -228,10 +227,26 @@ export function createApp({
     const registerHtmlPath = path.join(publicDir, 'register.html');
     const selectServerHtmlPath = path.join(publicDir, 'select-server.html');
     const loginHtmlPath = path.join(publicDir, 'login.html');
-    const upload = multer({
-        dest: path.join(os.tmpdir(), 'tavern-register-uploads'),
-        limits: { fileSize: 1024 * 1024 * 1024 },
-    });
+    const backupUpload = multer({
+        dest: config.backupUploadDir,
+        limits: { fileSize: config.backupMaxUploadBytes, files: 1 },
+    }).single('backup');
+    /** 接收备份上传；超过大小上限时返回 413（multer 会删除已写入的部分文件） */
+    function receiveBackupUpload(req, res, next) {
+        backupUpload(req, res, (error) => {
+            if (!error) {
+                return next();
+            }
+            if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+                const limitMb = Math.round((config.backupMaxUploadBytes / 1024 / 1024) * 10) / 10;
+                return res.status(413).json({ success: false, message: `备份文件过大，上传上限为 ${limitMb} MB` });
+            }
+            if (error instanceof multer.MulterError) {
+                return res.status(400).json({ success: false, message: `上传失败：${error.message}` });
+            }
+            next(error);
+        });
+    }
 
     app.get('/health', (_req, res) => {
         res.json({
@@ -683,45 +698,49 @@ export function createApp({
     });
 
     // 应用用户备份（同机模式）
-    app.post('/api/users/backup-apply', upload.single('backup'), async (req, res) => {
+    /**
+     * 应用备份，返回 [状态码, 响应体]。不直接发送响应，好让调用方先删掉上传文件再回复。
+     * @returns {Promise<[number, object]>}
+     */
+    async function applyBackup(req) {
         try {
             const handle = req.session.userHandle || req.session.pendingUserHandle;
             if (!handle) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: req.ip }));
-                return res.status(401).json({ success: false, message: '会话已过期，请重新登录' });
+                return [401, { success: false, message: '会话已过期，请重新登录' }];
             }
 
             const user = dataStore.getUserByHandle(handle);
             if (!user) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'user-not-found', handle, ip: req.ip }));
-                return res.status(404).json({ success: false, message: '用户不存在' });
+                return [404, { success: false, message: '用户不存在' }];
             }
 
             const serverId = req.body?.serverId ?? user.serverId;
             if (!serverId || Number(serverId) !== Number(user.serverId)) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-mismatch', handle, serverId, userServerId: user.serverId, ip: req.ip }));
-                return res.status(403).json({ success: false, message: '无权操作该服务器的备份' });
+                return [403, { success: false, message: '无权操作该服务器的备份' }];
             }
 
             const server = dataStore.getServerById(serverId);
             if (!server) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-not-found', handle, serverId, ip: req.ip }));
-                return res.status(404).json({ success: false, message: '服务器不存在' });
+                return [404, { success: false, message: '服务器不存在' }];
             }
 
             if (!server.localDataRoot) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-local-data-root', handle, serverId, ip: req.ip }));
-                return res.status(400).json({ success: false, message: '仅同机部署可应用备份，请先在服务器管理中配置本体数据目录' });
+                return [400, { success: false, message: '仅同机部署可应用备份，请先在服务器管理中配置本体数据目录' }];
             }
 
             if (!req.file) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-file', handle, serverId, ip: req.ip }));
-                return res.status(400).json({ success: false, message: '未检测到备份文件' });
+                return [400, { success: false, message: '未检测到备份文件' }];
             }
 
             const normalizedHandle = normalizeHandle(user.handle);
             if (!normalizedHandle) {
-                return res.status(400).json({ success: false, message: '用户标识无效' });
+                return [400, { success: false, message: '用户标识无效' }];
             }
 
             const userRoot = path.join(server.localDataRoot, normalizedHandle);
@@ -741,65 +760,61 @@ export function createApp({
             try {
                 // 校验用户数据路径在预期的 localDataRoot 范围内，防止误删
                 const resolvedDataRoot = path.resolve(server.localDataRoot);
-                if (!resolvedUserRoot.startsWith(resolvedDataRoot + path.sep) && resolvedUserRoot !== resolvedDataRoot) {
-                    return res.status(400).json({
+                if (!resolvedUserRoot.startsWith(resolvedDataRoot + path.sep)) {
+                    return [400, {
                         success: false,
                         message: '用户数据路径异常，操作已拒绝',
-                    });
+                    }];
                 }
 
-                await fsPromises.rm(userRoot, { recursive: true, force: true });
-                await fsPromises.mkdir(userRoot, { recursive: true });
-
-                const zip = new AdmZip(zipPath);
-                const entries = zip.getEntries();
-
-                await appendLog(formatLogLine('INFO', {
-                    action: 'backup-apply',
-                    stage: 'entries',
-                    handle: normalizedHandle,
-                    count: entries.length,
-                }));
-
-                for (const entry of entries) {
-                    const entryName = entry.entryName.replace(/\\/g, '/');
-                    const targetPath = path.resolve(userRoot, entryName);
-                    if (!targetPath.startsWith(resolvedUserRoot)) {
-                        await appendLog(formatLogLine('WARN', {
-                            action: 'backup-apply',
-                            stage: 'skip-entry',
-                            handle: normalizedHandle,
-                            entry: entryName,
-                        }));
-                        continue;
-                    }
-
-                    if (entry.isDirectory) {
-                        await fsPromises.mkdir(targetPath, { recursive: true });
-                        continue;
-                    }
-
-                    await fsPromises.mkdir(path.dirname(targetPath), { recursive: true });
-                    await fsPromises.writeFile(targetPath, entry.getData());
-                }
+                const { entryCount } = await restoreUserBackup({
+                    zipPath,
+                    userRoot: resolvedUserRoot,
+                    maxEntries: config.backupMaxEntries,
+                    maxUncompressedBytes: config.backupMaxUncompressedBytes,
+                });
                 await appendLog(formatLogLine('INFO', {
                     action: 'backup-apply',
                     stage: 'completed',
                     handle: normalizedHandle,
+                    count: entryCount,
                 }));
-            } finally {
-                await fsPromises.rm(zipPath, { force: true });
+            } catch (error) {
+                if (error instanceof BackupRejectedError) {
+                    await appendLog(formatLogLine('WARN', {
+                        action: 'backup-apply',
+                        stage: 'rejected',
+                        handle: normalizedHandle,
+                        message: error.message,
+                    }));
+                    return [400, { success: false, message: error.message }];
+                }
+                throw error;
             }
 
-            res.json({ success: true, message: '备份已应用，重新登录后生效' });
+            return [200, { success: true, message: '备份已应用，重新登录后生效' }];
         } catch (error) {
             await appendLog(formatLogLine('ERROR', {
                 action: 'backup-apply',
                 stage: 'failed',
                 message: error?.message || error,
             }));
-            res.status(500).json({ success: false, message: error.message || '应用备份失败' });
+            return [500, { success: false, message: error.message || '应用备份失败' }];
         }
+    }
+
+    app.post('/api/users/backup-apply', receiveBackupUpload, async (req, res) => {
+        let result;
+        try {
+            result = await applyBackup(req);
+        } finally {
+            // 无论走哪条返回路径，都在回复前删除上传的文件
+            if (req.file?.path) {
+                await fsPromises.rm(req.file.path, { force: true });
+            }
+        }
+        const [status, body] = result;
+        res.status(status).json(body);
     });
 
     // 从请求中获取基础 URL（用于 OAuth 回调）
