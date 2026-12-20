@@ -18,11 +18,10 @@ import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
+import { systemClock } from './clock.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-const systemClock = { now: () => Date.now() };
 
 async function getDirectorySize(targetPath) {
     try {
@@ -89,7 +88,10 @@ export function createApp({
     createSillyTavernClient = defaultCreateSillyTavernClient,
     oauthService = new OAuthService(config),
     emailService = new EmailService(config, clock),
-} = {}) {
+}) {
+    if (!config) {
+        throw new Error('createApp 需要 config 参数（使用 loadConfig 构建）');
+    }
     const dataStore = new DataStore(config.dataDir, clock);
     const inviteCodeService = new InviteCodeService(dataStore);
     const loginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
@@ -149,7 +151,7 @@ export function createApp({
 
                     dataStore.updateUser(normalizedHandle, {
                         lastQuotaUsageBytes: usageBytes,
-                        lastQuotaCheckedAt: new Date().toISOString(),
+                        lastQuotaCheckedAt: new Date(clock.now()).toISOString(),
                     });
 
                     if (usageBytes >= server.storageLimitBytes) {
@@ -157,7 +159,7 @@ export function createApp({
                             try {
                                 await client.disableUser({ handle: normalizedHandle });
                                 dataStore.updateUser(normalizedHandle, {
-                                    quotaDisabledAt: new Date().toISOString(),
+                                    quotaDisabledAt: new Date(clock.now()).toISOString(),
                                 });
                                 console.log(`[存储限额] 用户 ${normalizedHandle} 空间超限 (${usageBytes} >= ${server.storageLimitBytes})，已自动禁用账号。`);
                             } catch (error) {
@@ -183,7 +185,6 @@ export function createApp({
             console.error('执行存储限额检查失败:', error?.message || error);
         }
     }
-
 
     const app = express();
     app.use(helmet({
@@ -1359,7 +1360,7 @@ export function createApp({
                                 name: remote.name || existing.name,
                                 serverId: existing.serverId ?? server.id,
                                 registrationStatus: existing.registrationStatus || 'active',
-                                syncedAt: new Date().toISOString(),
+                                syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? existing.remoteCreatedAt,
                             });
                             summary.updated += 1;
@@ -1370,7 +1371,7 @@ export function createApp({
                                 registrationMethod: 'synced',
                                 registrationStatus: 'active',
                                 serverId: server.id,
-                                syncedAt: new Date().toISOString(),
+                                syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? null,
                             });
                             summary.added += 1;
@@ -1879,7 +1880,6 @@ export function createApp({
     };
 
     return app;
-
 }
 
 function sanitizeInput(payload) {

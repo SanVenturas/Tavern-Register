@@ -1,8 +1,10 @@
+import { systemClock } from './clock.js';
+
 /**
  * 登录限制器 - 防止暴力破解
  */
 class LoginLimiter {
-    constructor(maxAttempts = 5, lockoutTime = 15 * 60 * 1000, clock = { now: () => Date.now() }) {
+    constructor(maxAttempts = 5, lockoutTime = 15 * 60 * 1000, clock = systemClock) {
         this.clock = clock;
         this.maxAttempts = maxAttempts;
         this.lockoutTime = lockoutTime;

@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { systemClock } from './clock.js';
 
 // 验证码配置
 const CODE_LENGTH = 6;
@@ -9,7 +10,7 @@ const CODE_COOLDOWN = 60 * 1000; // 发送冷却时间 60秒
  * 邮箱验证服务
  */
 export class EmailService {
-    constructor(config, clock = { now: () => Date.now() }) {
+    constructor(config, clock = systemClock) {
         this.config = config;
         this.clock = clock;
         // 验证码存储（内存存储，生产环境建议使用 Redis）

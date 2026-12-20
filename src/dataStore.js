@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { systemClock } from './clock.js';
 
 /**
  * 读取 JSON 文件
@@ -35,6 +36,13 @@ function writeJsonFile(filePath, data) {
 }
 
 /**
+ * 下一个记录 id：现有最大 id + 1，删除记录后也不会产生重复 id。
+ */
+function nextId(records) {
+    return records.reduce((max, r) => Math.max(max, Number(r.id) || 0), 0) + 1;
+}
+
+/**
  * 基于 JSON 文件的数据存储。
  * 所有写操作都是同步的，并且在一次调用里完成"读-改-写"：Node 是单线程的，
  * 同步的读-改-写天然不会与其他请求交错，调用返回后立刻能读到结果。
@@ -44,7 +52,7 @@ export class DataStore {
      * @param {string} dataDir 数据目录，不存在时自动创建
      * @param {{ now: () => number }} [clock] 时间来源，用于过期判断
      */
-    constructor(dataDir, clock = { now: () => Date.now() }) {
+    constructor(dataDir, clock = systemClock) {
         this.dataDir = dataDir;
         this.clock = clock;
         this.usersFile = path.join(dataDir, 'users.json');
@@ -65,8 +73,7 @@ export class DataStore {
         const record = {
             ...userInfo,
             registeredAt: this.nowIso(),
-            // 现有最大 id + 1，删除用户后也不会产生重复 id
-            id: users.reduce((max, u) => Math.max(max, Number(u.id) || 0), 0) + 1,
+            id: nextId(users),
             registrationStatus: userInfo.registrationStatus || 'pending_selection',
             serverId: userInfo.serverId || null,
         };
@@ -159,7 +166,7 @@ export class DataStore {
     addServer(serverInfo) {
         const servers = readJsonFile(this.serversFile, []);
         const newServer = {
-            id: servers.length > 0 ? Math.max(...servers.map(s => s.id)) + 1 : 1,
+            id: nextId(servers),
             name: serverInfo.name,
             url: serverInfo.url,
             admin_username: serverInfo.admin_username,
