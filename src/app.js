@@ -20,6 +20,7 @@ import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
+import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
 
@@ -95,6 +96,7 @@ export function createApp({
     if (!config) {
         throw new Error('createApp 需要 config 参数（使用 loadConfig 构建）');
     }
+    assertSecureConfig(config);
     const dataStore = new DataStore(config.dataDir, clock);
     const inviteCodeService = new InviteCodeService(dataStore);
 
@@ -254,14 +256,6 @@ export function createApp({
     app.use(express.urlencoded({ extended: false }));
 
     // 会话配置（用于存储 OAuth state 和 pending 用户）
-    // 安全检查：生产环境必须设置自定义 SESSION_SECRET
-    if (config.nodeEnv === 'production' && config.usingDefaultSessionSecret) {
-        console.error('⚠️  安全警告：生产环境必须设置 SESSION_SECRET 环境变量！');
-        console.error('⚠️  当前使用默认密钥，存在安全风险！');
-        // 可以选择抛出错误强制退出，或仅警告
-        // throw new Error('生产环境必须设置 SESSION_SECRET');
-    }
-
     app.use(session({
         secret: config.sessionSecret,
         resave: false,
