@@ -475,7 +475,9 @@ export function createApp({
     }
 
     app.post('/api/login', throttleUserLogin, (req, res) => {
-        const { handle, password } = req.body;
+        const { handle } = req.body;
+        // 与注册、选服时重设密码一样去掉首尾空格
+        const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
         if (!handle || !password) {
             return res.status(400).json({ success: false, message: '用户名和密码不能为空' });
         }
@@ -509,6 +511,10 @@ export function createApp({
         }
 
         req.session.userHandle = user.handle;
+        // 还没选服的用户：暂存刚验证过的明文密码，选服时用它远程注册
+        if (user.registrationStatus !== 'active') {
+            stashPendingPassword(req, user.handle, password);
+        }
         res.json({ success: true, redirectUrl: '/select-server' });
     });
 

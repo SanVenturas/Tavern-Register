@@ -230,23 +230,30 @@ test('OAuth 用户不能用本地密码登录', async () => {
     assert.equal(login.data.success, false);
 });
 
-test('会话过期后再选服，手动用户需要重新设置密码，SillyTavern 收到新密码', async () => {
+test('会话过期后重新登录的未选服手动用户，不用重新设置密码就能选服，SillyTavern 收到原密码', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'alice', name: 'Alice', password: 'alice-own-secret' });
     const later = app.newSession();
-    await later.post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
-
-    const withoutPassword = await later.post('/api/users/bind-server', { serverId: server.id });
-    assert.equal(withoutPassword.status, 409);
-    assert.equal(withoutPassword.data.needsPassword, true);
-    assert.equal(app.sillyTavern.callsTo('registerUser').length, 0);
-
-    const withPassword = await later.post('/api/users/bind-server', { serverId: server.id, password: 'alice-new-secret' });
-    assert.equal(withPassword.status, 200);
-    const [call] = app.sillyTavern.callsTo('registerUser');
-    assert.equal(call.password, 'alice-new-secret');
-    const login = await app.newSession().post('/api/login', { handle: 'alice', password: 'alice-new-secret' });
+    const login = await later.post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
     assert.equal(login.status, 200);
+
+    const bind = await later.post('/api/users/bind-server', { serverId: server.id });
+
+    assert.equal(bind.status, 200);
+    const [call] = app.sillyTavern.callsTo('registerUser');
+    assert.equal(call.handle, 'alice');
+    assert.equal(call.password, 'alice-own-secret');
+});
+
+test('密码首尾的空格在注册和登录时一样被去掉', async () => {
+    await addServer(app);
+    await app.newSession().post('/register', { handle: 'alice', name: 'Alice', password: '  alice-own-secret  ' });
+
+    const padded = await app.newSession().post('/api/login', { handle: 'alice', password: ' alice-own-secret ' });
+    const bare = await app.newSession().post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
+
+    assert.equal(padded.status, 200);
+    assert.equal(bare.status, 200);
 });
 
 test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机密码，并用它完成选服', async () => {
@@ -306,7 +313,9 @@ test('同一浏览器先注册再登录另一个账号时，不会把前一个�
 
     const bind = await browser.post('/api/users/bind-server', { serverId: server.id });
 
-    assert.equal(bind.status, 409);
-    assert.equal(bind.data.needsPassword, true);
-    assert.equal(app.sillyTavern.callsTo('registerUser').length, 0);
+    assert.equal(bind.status, 200);
+    const calls = app.sillyTavern.callsTo('registerUser');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].handle, 'bob');
+    assert.equal(calls[0].password, 'bob-own-secret');
 });
