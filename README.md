@@ -132,7 +132,13 @@ SMTP_FROM=TavernRegister <noreply@example.com>  # 发件人显示名称和地址
 
 # 网站名称（用于邮件标题和内容）
 SITE_NAME=TavernRegister
+
+# 发送验证码的频率限制（可选），叠加在"同一邮箱 60 秒冷却"之上
+EMAIL_CODE_IP_HOURLY_LIMIT=5         # 每个 IP 每小时最多发送次数
+EMAIL_CODE_GLOBAL_HOURLY_LIMIT=100   # 全站每小时最多发送次数
 ```
+
+未开启邮箱验证时，发送验证码接口返回 404。
 
 #### 常见邮件服务商配置示例
 
