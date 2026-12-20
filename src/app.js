@@ -143,7 +143,7 @@ export function createApp({
         }
         const consumed = inviteCodeService.consume(userInfo.inviteCode, user.handle);
         if (!consumed.valid) {
-            dataStore.deleteUser(user.handle);
+            dataStore.deleteUserById(user.id);
             return { error: consumed.message };
         }
         return { user };
