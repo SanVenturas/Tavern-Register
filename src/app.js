@@ -11,7 +11,7 @@ import {
     normalizeHandle,
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
-import { resolveOAuthIdentity } from './oauthIdentity.js';
+import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
@@ -518,7 +518,7 @@ export function createApp({
         }
 
         // 禁止第三方登录用户使用账号密码方式登录
-        if (user.registrationMethod && String(user.registrationMethod).startsWith('oauth:')) {
+        if (isOAuthUser(user)) {
             return res.status(403).json({
                 success: false,
                 message: '该账户为第三方登录账户，请通过相应的第三方登录入口登录',
@@ -582,8 +582,8 @@ export function createApp({
             if (existingUser) {
                 const methodText = existingUser.registrationMethod === 'manual' 
                     ? '手动注册' 
-                    : existingUser.registrationMethod.startsWith('oauth:')
-                        ? `${existingUser.registrationMethod.replace('oauth:', '').toUpperCase()} 一键注册`
+                    : isOAuthUser(existingUser)
+                        ? `${oauthProviderOf(existingUser).toUpperCase()} 一键注册`
                         : '其他方式';
 
                 return res.status(409).json({
@@ -809,7 +809,7 @@ export function createApp({
             let remotePassword = getPendingPassword(req, user.handle)?.password;
             let passwordReset = false;
             if (!remotePassword) {
-                if (String(user.registrationMethod ?? '').startsWith('oauth:')) {
+                if (isOAuthUser(user)) {
                     return res.status(409).json({
                         success: false,
                         needsOAuth: true,
@@ -1117,7 +1117,7 @@ export function createApp({
 
             // 按"提供商 + 提供商用户 ID"认人，不按用户名；新用户的用户名被占用时追加后缀
             const oauthId = String(userInfo.id);
-            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username: userInfo.username });
+            const identity = findOrLinkOAuthUser(dataStore, { provider, oauthId, username: userInfo.username });
             const handle = identity.newHandle;
             const displayName = userInfo.displayName || userInfo.username || `用户_${userInfo.id.slice(0, 8)}`;
 
@@ -1211,9 +1211,7 @@ export function createApp({
                 ip: clientIp,
                 email: null, // OAuth 流程不强制要求邮箱
                 inviteCode: null,
-                registrationMethod: `oauth:${provider}`,
-                oauthProvider: provider,
-                oauthId,
+                ...oauthFields(provider, oauthId),
                 registrationStatus: 'pending_selection'
             });
 
@@ -1275,7 +1273,7 @@ export function createApp({
         // 检查是否已注册：同样按"提供商 + 提供商用户 ID"认人。已注册的用户与 OAuth 回调里一样直接登录，
         // 不再要求邀请码和邮箱验证。新用户的用户名在提交时重新生成，避免暂存期间被别人占用
         const { username, provider, oauthId } = req.session.oauthPendingUser;
-        const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username });
+        const identity = findOrLinkOAuthUser(dataStore, { provider, oauthId, username });
         if (identity.user) {
             const existingUser = identity.user;
             delete req.session.oauthPendingUser;
@@ -1384,9 +1382,7 @@ export function createApp({
                 ip: clientIp,
                 email: verifiedEmail,
                 inviteCode: invite.code,
-                registrationMethod: `oauth:${provider}`,
-                oauthProvider: provider,
-                oauthId,
+                ...oauthFields(provider, oauthId),
                 registrationStatus: 'pending_selection'
             });
             if (recorded.error) {
