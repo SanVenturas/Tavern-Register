@@ -151,8 +151,9 @@ export function loadConfig(env = process.env) {
         requireInviteCode: parseBoolean(env.REQUIRE_INVITE_CODE),
         adminLoginPath: env.ADMIN_LOGIN_PATH || '/admin/login',
         adminPanelPath: env.ADMIN_PANEL_PATH || '/admin',
-        maxLoginAttempts: parseInt(env.MAX_LOGIN_ATTEMPTS || '5', 10),
-        loginLockoutTime: parseInt(env.LOGIN_LOCKOUT_TIME || '15', 10) * 60 * 1000, // 转换为毫秒
+        // 登录限制：填错（非正整数）时回退到默认值，避免变成"永不锁定"
+        maxLoginAttempts: parsePositiveInt(env.MAX_LOGIN_ATTEMPTS, 5),
+        loginLockoutTime: parsePositiveInt(env.LOGIN_LOCKOUT_TIME, 15) * 60 * 1000, // 转换为毫秒
         oauthEnabled,
         // 邮箱验证配置
         requireEmailVerification: parseBoolean(env.REQUIRE_EMAIL_VERIFICATION),

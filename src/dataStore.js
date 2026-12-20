@@ -330,16 +330,16 @@ export class DataStore {
      */
     checkInviteCode(inviteCode) {
         if (!inviteCode) {
-            return { valid: false, reason: 'not_found', message: '邀请码不存在' };
+            return { valid: false, message: '邀请码不存在' };
         }
         if (inviteCode.usedCount >= inviteCode.maxUses) {
-            return { valid: false, reason: 'used_up', message: '邀请码已用完' };
+            return { valid: false, message: '邀请码已用完' };
         }
         if (!inviteCode.isActive) {
-            return { valid: false, reason: 'disabled', message: '邀请码已停用' };
+            return { valid: false, message: '邀请码已停用' };
         }
         if (inviteCode.expiresAt && new Date(inviteCode.expiresAt).getTime() < this.clock.now()) {
-            return { valid: false, reason: 'expired', message: '邀请码已过期' };
+            return { valid: false, message: '邀请码已过期' };
         }
         return { valid: true, inviteCode };
     }

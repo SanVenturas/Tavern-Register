@@ -1,22 +1,19 @@
 import { systemClock } from './clock.js';
 
-export const DEFAULT_MAX_ATTEMPTS = 5;
-export const DEFAULT_LOCKOUT_TIME = 15 * 60 * 1000;
-
-/** 正的有限数取原值，否则（NaN、0、负数、非数字）用默认值，避免配置填错变成"永不锁定" */
-function positiveOr(value, fallback) {
-    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
 /**
  * 登录限制器 - 防止暴力破解。管理员登录和用户登录共用。
  * 按任意字符串键计数（例如 IP、`user:<用户名>`），失败达到上限后锁定一段时间。
  */
 class LoginLimiter {
-    constructor(maxAttempts = DEFAULT_MAX_ATTEMPTS, lockoutTime = DEFAULT_LOCKOUT_TIME, clock = systemClock) {
+    /**
+     * @param {number} maxAttempts 失败次数上限（正整数，由配置校验）
+     * @param {number} lockoutTime 锁定时长（毫秒，正数，由配置校验）
+     * @param {{ now: () => number }} [clock]
+     */
+    constructor(maxAttempts, lockoutTime, clock = systemClock) {
         this.clock = clock;
-        this.maxAttempts = positiveOr(maxAttempts, DEFAULT_MAX_ATTEMPTS);
-        this.lockoutTime = positiveOr(lockoutTime, DEFAULT_LOCKOUT_TIME);
+        this.maxAttempts = maxAttempts;
+        this.lockoutTime = lockoutTime;
         this.attempts = new Map(); // 键 -> { count, lockUntil }
     }
 
