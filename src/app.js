@@ -19,6 +19,7 @@ import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
+import { getClientIp } from './clientIp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,6 +188,7 @@ export function createApp({
     }
 
     const app = express();
+    app.set('trust proxy', config.trustProxy ?? false);
     app.use(helmet({
         contentSecurityPolicy: false,
         originAgentCluster: false, // 禁用 Origin-Agent-Cluster 头，避免浏览器的 agent cluster 警告
@@ -360,8 +362,7 @@ export function createApp({
             const normalizedHandle = normalizeHandle(handle);
 
             // 获取客户端 IP
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            const clientIp = getClientIp(req);
 
             // 检查是否有可用服务器
             const activeServers = dataStore.getActiveServers().filter(s => !s.registrationPaused);
@@ -892,8 +893,7 @@ export function createApp({
             const displayName = userInfo.displayName || userInfo.username || `用户_${userInfo.id.slice(0, 8)}`;
 
             // 获取客户端 IP（用于 IP 限制检查）
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            const clientIp = getClientIp(req);
 
             // 无论当前是否需要邀请码，都先检查本地是否已存在该用户
             const existingUser = dataStore.getUserByHandle(handle);
@@ -1132,9 +1132,8 @@ export function createApp({
             // 创建新用户 (本地)
             const defaultPassword = oauthService.getDefaultPassword();
 
-            // 使用存储的 IP 或从当前请求获取
-            const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-            const clientIp = storedIp || forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+            // 使用 OAuth 回调时记录的 IP，否则从当前请求获取
+            const clientIp = storedIp || getClientIp(req);
 
             const newUser = dataStore.recordUser({
                 handle: handle,
@@ -1198,12 +1197,6 @@ export function createApp({
     });
 
     // ==================== 管理员面板路由 ====================
-
-    // 获取客户端 IP
-    function getClientIp(req) {
-        const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
-        return forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || req.ip || 'unknown';
-    }
 
     // 管理员登录页面（使用可配置路径）
     app.get(config.adminLoginPath, (_req, res) => {

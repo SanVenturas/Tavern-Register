@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -52,8 +53,11 @@ export async function startTestApp({ env = {} } = {}) {
         oauth,
         email,
         clock,
-        /** 新建一个带独立 Cookie 的浏览器会话 */
-        newSession: () => createSession(baseUrl),
+        /**
+         * 新建一个带独立 Cookie 的浏览器会话。
+         * clientAddress：从本机的哪个地址发出连接（例如 '127.0.0.2'），即服务端看到的对端地址。
+         */
+        newSession: ({ clientAddress } = {}) => createSession(baseUrl, { clientAddress }),
         async close() {
             await new Promise((resolve) => server.close(resolve));
             fs.rmSync(dataDir, { recursive: true, force: true });
@@ -63,8 +67,9 @@ export async function startTestApp({ env = {} } = {}) {
 
 /**
  * 一个维护 Cookie 的 HTTP 会话，不自动跟随重定向。
+ * 默认用 fetch 发请求；指定 clientAddress 时改用 node:http，以便绑定出口地址。
  */
-function createSession(baseUrl) {
+function createSession(baseUrl, { clientAddress } = {}) {
     const cookies = new Map();
 
     async function request(method, pathname, { json, headers = {} } = {}) {
@@ -77,12 +82,14 @@ function createSession(baseUrl) {
             finalHeaders['content-type'] = 'application/json';
             body = JSON.stringify(json);
         }
-        const res = await fetch(baseUrl + pathname, {
-            method,
-            headers: finalHeaders,
-            body,
-            redirect: 'manual',
-        });
+        const res = clientAddress
+            ? await requestFromAddress(baseUrl + pathname, { method, headers: finalHeaders, body, localAddress: clientAddress })
+            : await fetch(baseUrl + pathname, {
+                method,
+                headers: finalHeaders,
+                body,
+                redirect: 'manual',
+            });
         for (const line of res.headers.getSetCookie()) {
             const [pair] = line.split(';');
             const index = pair.indexOf('=');
@@ -104,6 +111,31 @@ function createSession(baseUrl) {
         put: (pathname, json, options) => request('PUT', pathname, { ...options, json }),
         delete: (pathname, options) => request('DELETE', pathname, options),
     };
+}
+
+/**
+ * 用 node:http 从指定的本机地址发请求，返回与 fetch 相同形状的 status / headers / text()。
+ */
+function requestFromAddress(url, { method, headers, body, localAddress }) {
+    return new Promise((resolve, reject) => {
+        const req = http.request(url, { method, headers, localAddress }, (res) => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('error', reject);
+            res.on('end', () => {
+                const responseHeaders = new Headers();
+                for (const [name, value] of Object.entries(res.headers)) {
+                    for (const item of [].concat(value)) {
+                        responseHeaders.append(name, item);
+                    }
+                }
+                const text = Buffer.concat(chunks).toString('utf8');
+                resolve({ status: res.statusCode, headers: responseHeaders, text: async () => text });
+            });
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
 }
 
 /**

@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseTrustProxy } from './clientIp.js';
+
 const DEFAULT_DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '../data');
 const DEFAULT_SESSION_SECRET = 'tavern-register-secret-change-in-production';
 
@@ -117,6 +119,8 @@ export function loadConfig(env = process.env) {
         siteName: env.SITE_NAME || 'TavernRegister',
         // IP 限制配置
         enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
+        // 可信代理：直接交给 Express 的 trust proxy，默认不信任任何转发头
+        trustProxy: parseTrustProxy(env.TRUSTED_PROXY),
         ...oauthConfig,
     };
 }
