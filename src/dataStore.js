@@ -36,6 +36,15 @@ function writeJsonFile(filePath, data) {
     }
 }
 
+/** 比较用的 IP：去掉 IPv4 映射前缀，空值视为 unknown */
+function normalizeStoredIp(ip) {
+    const value = String(ip ?? '').trim();
+    if (!value) {
+        return 'unknown';
+    }
+    return value.replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, '$1');
+}
+
 /**
  * 下一个记录 id：现有最大 id + 1，删除记录后也不会产生重复 id。
  */
@@ -161,25 +170,18 @@ export class DataStore {
     }
 
     /**
-     * 根据 IP 获取用户列表（用于检查 IP 是否已注册）
-     */
-    getUsersByIp(ip) {
-        if (!ip) return [];
-        const users = readJsonFile(this.usersFile, []);
-        return users.filter(u => u.ip === ip);
-    }
-
-    /**
-     * 检查 IP 是否已注册过（排除 pending 状态）
+     * 检查该 IP 是否已注册过账号（包括还没选服的账号），用于"每个 IP 只能注册一次"。
+     * 只豁免本机地址（127.0.0.1、::1，方便本地调试）。无法识别的 IP（unknown）不豁免，
+     * 所有 unknown 共用一个名额，伪造无效的转发头无法绕过限制。
+     * 旧数据里以 ::ffff: 开头的 IPv4 映射地址按 IPv4 比较。
      */
     hasIpRegistered(ip) {
-        if (!ip || ip === 'unknown' || ip === '127.0.0.1' || ip === '::1') {
-            // 本地环境不限制
+        const key = normalizeStoredIp(ip);
+        if (key === '127.0.0.1' || key === '::1') {
             return false;
         }
-        const users = this.getUsersByIp(ip);
-        // 只检查已激活的用户
-        return users.some(u => u.registrationStatus === 'active');
+        const users = readJsonFile(this.usersFile, []);
+        return users.some(u => u.ip != null && normalizeStoredIp(u.ip) === key);
     }
 
     /**

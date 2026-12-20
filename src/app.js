@@ -124,6 +124,13 @@ export function createApp({
         return { code };
     }
 
+    const IP_LIMIT_MESSAGE = '您的 IP 地址已注册过账号，每个 IP 只能注册一次';
+
+    /** 开启 IP 限制时，该 IP 是否已经用掉了注册名额（还没选服的账号也算） */
+    function ipLimitReached(clientIp) {
+        return config.enableIpLimit && dataStore.hasIpRegistered(clientIp);
+    }
+
     /**
      * 本地建档，建档成功后再原子地扣减邀请码。
      * 扣减时邀请码已不可用（例如被并发请求用完），撤销刚建的档并返回原因。
@@ -245,6 +252,21 @@ export function createApp({
 
     const app = express();
     app.set('trust proxy', config.trustProxy ?? false);
+
+    // 没配置可信代理却收到转发头：多半部署在反向代理后面但忘了配置。此时所有访客都被识别成代理的地址，
+    // 按 IP 的注册限制、登录锁定、验证码限次会把所有访客算作同一个人。只提醒一次，避免刷屏。
+    let warnedUntrustedForwardedFor = false;
+    if (!config.trustProxy) {
+        app.use((req, _res, next) => {
+            if (!warnedUntrustedForwardedFor && req.headers['x-forwarded-for']) {
+                warnedUntrustedForwardedFor = true;
+                console.warn(`[安全提示] 收到了 X-Forwarded-For 请求头（对端地址 ${getClientIp(req)}），但未配置 TRUSTED_PROXY，转发头被忽略。`
+                    + '如果服务部署在反向代理后面，所有访客都会被识别成代理的地址：按 IP 的注册限制、登录锁定和验证码限次会把所有访客当成同一个人。'
+                    + '请在 .env 中配置 TRUSTED_PROXY（例如同机 Nginx 填 loopback）。');
+            }
+            next();
+        });
+    }
     app.use(helmet({
         contentSecurityPolicy: false,
         originAgentCluster: false, // 禁用 Origin-Agent-Cluster 头，避免浏览器的 agent cluster 警告
@@ -548,13 +570,11 @@ export function createApp({
             }
 
             // IP 注册限制检查
-            if (config.enableIpLimit) {
-                if (dataStore.hasIpRegistered(clientIp)) {
-                    return res.status(403).json({
-                        success: false,
-                        message: '您的 IP 地址已注册过账号，每个 IP 只能注册一次',
-                    });
-                }
+            if (ipLimitReached(clientIp)) {
+                return res.status(403).json({
+                    success: false,
+                    message: IP_LIMIT_MESSAGE,
+                });
             }
 
             // 本地重复检查 - 提供更友好的提示
@@ -1142,24 +1162,22 @@ export function createApp({
             }
 
             // IP 注册限制检查（新用户才检查）
-            if (config.enableIpLimit) {
-                if (dataStore.hasIpRegistered(clientIp)) {
-                    // 清除 OAuth 状态
-                    delete req.session.oauthState;
-                    delete req.session.oauthProvider;
-                    delete req.session.oauthBaseUrl;
+            if (ipLimitReached(clientIp)) {
+                // 清除 OAuth 状态
+                delete req.session.oauthState;
+                delete req.session.oauthProvider;
+                delete req.session.oauthBaseUrl;
 
-                    return res.status(403).send(`
-                        <html>
-                            <head><title>注册限制</title></head>
-                            <body style="font-family: sans-serif; text-align: center; padding: 50px;">
-                                <h1>⚠️ 注册受限</h1>
-                                <p>您的 IP 地址已注册过账号，每个 IP 只能注册一次。</p>
-                                <a href="/login" style="color: #667eea;">返回登录</a>
-                            </body>
-                        </html>
-                    `);
-                }
+                return res.status(403).send(`
+                    <html>
+                        <head><title>注册限制</title></head>
+                        <body style="font-family: sans-serif; text-align: center; padding: 50px;">
+                            <h1>⚠️ 注册受限</h1>
+                            <p>${IP_LIMIT_MESSAGE}。</p>
+                            <a href="/login" style="color: #667eea;">返回登录</a>
+                        </body>
+                    </html>
+                `);
             }
 
             // 如果启用了邀请码或邮箱验证，跳转到验证页面（首次注册才会到这里）
@@ -1274,6 +1292,16 @@ export function createApp({
             });
         }
 
+        // 回调时检查过 IP，但同一 IP 可能有多个第三方账号同时停在验证页，建档前重新检查
+        const clientIp = req.session.oauthPendingUser.ip || getClientIp(req);
+        if (ipLimitReached(clientIp)) {
+            delete req.session.oauthPendingUser;
+            return res.status(403).json({
+                success: false,
+                message: IP_LIMIT_MESSAGE,
+            });
+        }
+
         const { inviteCode, email, emailCode } = req.body ?? {};
 
         // 邀请码只校验、不扣次数，放在邮箱验证码之前，避免邀请码无效时白白消耗验证码
@@ -1341,14 +1369,11 @@ export function createApp({
         }
 
         try {
-            const { displayName, ip: storedIp } = req.session.oauthPendingUser;
+            const { displayName } = req.session.oauthPendingUser;
             const handle = identity.newHandle;
 
             // 创建新用户 (本地)，由系统生成随机密码
             const generatedPassword = generatePassword();
-
-            // 使用 OAuth 回调时记录的 IP，否则从当前请求获取
-            const clientIp = storedIp || getClientIp(req);
 
             // 本地建档成功后才扣减邀请码
             const recorded = recordUserConsumingInviteCode({
