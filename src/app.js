@@ -18,6 +18,7 @@ import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
+import { generatePassword, hashPassword, verifyPassword } from './passwords.js';
 import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
@@ -379,6 +380,25 @@ export function createApp({
         }
     });
 
+    /**
+     * 远程注册（选服）需要明文密码：只暂存在服务端会话里，不写进数据文件。
+     * 记下所属用户，避免同一浏览器换了账号后把别人的密码用于远程注册。
+     * generated 表示密码由系统生成，需要展示给用户。
+     */
+    function stashPendingPassword(req, handle, password, { generated = false } = {}) {
+        req.session.pendingPassword = { handle, password, generated };
+    }
+
+    /** 取出暂存给该用户的明文密码，没有时返回 null */
+    function getPendingPassword(req, handle) {
+        const pending = req.session.pendingPassword;
+        return pending && pending.handle === handle ? pending : null;
+    }
+
+    function clearPendingPassword(req) {
+        delete req.session.pendingPassword;
+    }
+
     function sendRegisterPage(res) {
         res.sendFile(registerHtmlPath);
     }
@@ -456,9 +476,15 @@ export function createApp({
             });
         }
 
-        // 简单比对密码
-        if (user.password !== password) {
+        // 与本地保存的 scrypt 哈希做常数时间比较
+        const verification = verifyPassword(password, user.password);
+        if (!verification.valid) {
                 return res.status(401).json({ success: false, message: '用户不存在或密码错误' });
+        }
+
+        // 旧数据里的明文密码：比对成功后立即迁移成哈希
+        if (verification.needsRehash) {
+            dataStore.updateUser(user.handle, { password: hashPassword(password) });
         }
 
         req.session.userHandle = user.handle;
@@ -576,14 +602,15 @@ export function createApp({
                 verifiedEmail = email.trim().toLowerCase();
             }
 
-            // 如果没有提供密码，使用默认密码
-            const finalPassword = password || oauthService.getDefaultPassword();
+            // 没有提供密码时由系统生成随机密码，只在本次响应里返回一次
+            const generatedPassword = password ? null : generatePassword();
+            const finalPassword = password || generatedPassword;
 
             // 仅在本地创建用户记录，标记为 pending_selection；建档成功后才扣减邀请码
             const recorded = recordUserConsumingInviteCode({
                 handle: normalizedHandle,
                 name: name.trim(),
-                password: finalPassword, // 暂时存储密码，用于后续绑定服务器时使用
+                password: hashPassword(finalPassword), // 本地只保存哈希；明文暂存在会话里，用于选服后的远程注册
                 ip: clientIp,
                 email: verifiedEmail, // 存储验证后的邮箱
                 inviteCode: invite.code,
@@ -603,10 +630,12 @@ export function createApp({
 
             // 设置 session，用于后续选服
             req.session.pendingUserHandle = newUser.handle;
+            stashPendingPassword(req, newUser.handle, finalPassword, { generated: Boolean(generatedPassword) });
 
             res.status(201).json({
                 success: true,
                 handle: newUser.handle,
+                ...(generatedPassword ? { generatedPassword } : {}),
                 redirectUrl: '/select-server',
                 message: '账号创建成功，请选择服务器',
             });
@@ -682,6 +711,12 @@ export function createApp({
         const safeUser = { ...user };
         delete safeUser.password;
 
+        // 系统生成的随机密码只在远程注册完成前展示，远程注册成功后从会话中删除
+        const pendingPassword = getPendingPassword(req, user.handle);
+        const generatedPassword = safeUser.registrationStatus !== 'active' && pendingPassword?.generated
+            ? pendingPassword.password
+            : undefined;
+
         res.json({
             success: true,
             loggedIn: true,
@@ -689,7 +724,8 @@ export function createApp({
             serverId: normalizedServerId,
             serverUrl: server ? server.url : null,
             serverName: server ? server.name : null,
-            registrationStatus: safeUser.registrationStatus
+            registrationStatus: safeUser.registrationStatus,
+            ...(generatedPassword ? { generatedPassword } : {}),
         });
     });
 
@@ -724,6 +760,33 @@ export function createApp({
                 return res.status(403).json({ success: false, message: '该服务器已暂停注册，无法绑定新用户' });
             }
 
+            // 远程注册需要明文密码，它只暂存在注册时的会话里。会话过期后：
+            // 手动用户需要重新设置密码，OAuth 用户需要重新走一遍 OAuth（会重新生成密码）。
+            let remotePassword = getPendingPassword(req, user.handle)?.password;
+            let passwordReset = false;
+            if (!remotePassword) {
+                if (String(user.registrationMethod ?? '').startsWith('oauth:')) {
+                    return res.status(409).json({
+                        success: false,
+                        needsOAuth: true,
+                        message: '会话已过期，请重新通过第三方登录完成注册',
+                    });
+                }
+                const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+                if (!newPassword) {
+                    return res.status(409).json({
+                        success: false,
+                        needsPassword: true,
+                        message: '会话已过期，请重新设置密码后再选择服务器',
+                    });
+                }
+                if (newPassword.length > 128) {
+                    return res.status(400).json({ success: false, message: '密码过长（最多 128 个字符）' });
+                }
+                remotePassword = newPassword;
+                passwordReset = true;
+            }
+
             // 初始化客户端连接目标服务器
             const client = createSillyTavernClient(server);
 
@@ -731,19 +794,20 @@ export function createApp({
             await client.registerUser({
                 handle: user.handle,
                 name: user.name,
-                password: user.password, // 使用之前暂存的密码
+                password: remotePassword,
                 email: user.email // 将邮箱上传到酒馆
             });
 
-            // 更新本地状态
+            // 更新本地状态；重新设置过密码时，本地哈希一并更新
             dataStore.updateUser(handle, {
                 serverId: server.id,
                 registrationStatus: 'active',
-                // password: null // 保留密码以便后续登录
+                ...(passwordReset ? { password: hashPassword(remotePassword) } : {}),
             });
 
-            // 清除 pending 状态，确保登录状态
+            // 清除 pending 状态和暂存的明文密码，确保登录状态
             delete req.session.pendingUserHandle;
+            clearPendingPassword(req);
             req.session.userHandle = handle;
 
             res.json({
@@ -1021,6 +1085,13 @@ export function createApp({
                 // 已注册用户：直接登录（走本地 session），不再重复注册或再次填写邀请码
                 req.session.userHandle = existingUser.handle;
 
+                // 还没完成选服的用户：会话里暂存的明文密码已随旧会话丢失，重新生成一个
+                if (existingUser.registrationStatus !== 'active') {
+                    const regeneratedPassword = generatePassword();
+                    dataStore.updateUser(existingUser.handle, { password: hashPassword(regeneratedPassword) });
+                    stashPendingPassword(req, existingUser.handle, regeneratedPassword, { generated: true });
+                }
+
                 // 清除 OAuth 相关临时状态
                 delete req.session.oauthState;
                 delete req.session.oauthProvider;
@@ -1090,13 +1161,13 @@ export function createApp({
                 return res.redirect('/oauth/invite');
             }
 
-            // 创建新用户 (本地)
-            const defaultPassword = oauthService.getDefaultPassword();
+            // 创建新用户 (本地)，由系统生成随机密码
+            const generatedPassword = generatePassword();
 
             const newUser = dataStore.recordUser({
                 handle: handle,
                 name: displayName,
-                password: defaultPassword,
+                password: hashPassword(generatedPassword),
                 ip: clientIp,
                 email: null, // OAuth 流程不强制要求邮箱
                 inviteCode: null,
@@ -1116,6 +1187,7 @@ export function createApp({
 
             // 设置 session 用于选服
             req.session.pendingUserHandle = newUser.handle;
+            stashPendingPassword(req, newUser.handle, generatedPassword, { generated: true });
 
             // 跳转到选服页面
             res.redirect('/select-server');
@@ -1247,8 +1319,8 @@ export function createApp({
                 });
             }
 
-            // 创建新用户 (本地)
-            const defaultPassword = oauthService.getDefaultPassword();
+            // 创建新用户 (本地)，由系统生成随机密码
+            const generatedPassword = generatePassword();
 
             // 使用 OAuth 回调时记录的 IP，否则从当前请求获取
             const clientIp = storedIp || getClientIp(req);
@@ -1257,7 +1329,7 @@ export function createApp({
             const recorded = recordUserConsumingInviteCode({
                 handle: handle,
                 name: displayName,
-                password: defaultPassword,
+                password: hashPassword(generatedPassword),
                 ip: clientIp,
                 email: verifiedEmail,
                 inviteCode: invite.code,
@@ -1282,11 +1354,13 @@ export function createApp({
 
             // 设置 session 用于选服
             req.session.pendingUserHandle = newUser.handle;
+            stashPendingPassword(req, newUser.handle, generatedPassword, { generated: true });
 
-            // 返回用户名和后续跳转地址，便于前端在成功弹窗中正确展示
+            // 返回用户名、随机密码和后续跳转地址，便于前端在成功弹窗中正确展示
             res.json({
                 success: true,
                 handle: newUser.handle,
+                generatedPassword,
                 // OAuth 流程下此时用户尚未绑定具体 SillyTavern 服务器，
                 // 先跳转到本系统的选服页面，由用户选择服务器后再完成远程注册。
                 loginUrl: '/select-server',
@@ -2022,7 +2096,7 @@ function sanitizeInput(payload) {
         throw new Error('显示名称过长（最多 64 个字符）');
     }
 
-    // 密码可以为空（将使用默认密码）
+    // 密码可以为空（将由系统生成随机密码）
     if (password && password.length > 128) {
         throw new Error('密码过长（最多 128 个字符）');
     }

@@ -29,14 +29,14 @@
 
                 <label class="field">
                     <span>登录密码</span>
-                    <input type="password" name="password" maxlength="128" autocomplete="new-password" placeholder="请输入密码（留空则使用默认密码 123456）">
-                    <small class="hint">留空将使用默认密码 123456，登录后请第一时间修改密码。</small>
+                    <input type="password" name="password" maxlength="128" autocomplete="new-password" placeholder="请输入密码（留空则由系统生成随机密码）">
+                    <small class="hint">留空时系统会生成随机密码并只展示一次，请务必保存，登录后尽快修改。</small>
                 </label>
 
                 <label class="field">
                     <span>确认密码</span>
-                    <input type="password" name="confirm" maxlength="128" autocomplete="new-password" placeholder="再次输入密码（使用默认密码可留空）">
-                    <small class="hint">如果使用默认密码，此字段可留空。</small>
+                    <input type="password" name="confirm" maxlength="128" autocomplete="new-password" placeholder="再次输入密码（留空密码时可不填）">
+                    <small class="hint">如果密码留空，此字段也可留空。</small>
                 </label>
 
                 <label class="field" id="email-field" style="display: none;">
