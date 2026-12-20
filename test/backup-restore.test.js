@@ -9,10 +9,6 @@ import AdmZip from 'adm-zip';
 
 import { addServer, startTestApp } from './helpers/harness.js';
 
-// node --test 通过子进程的 stdout 传递测试结果；这里的应用日志较多，混在 stdout 里会偶发
-// "Unable to deserialize cloned data"。把日志改走 stderr，日志仍可见，但不干扰结果通道。
-console.log = console.error;
-
 let app;
 let dataRoot;
 
