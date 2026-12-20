@@ -1,44 +1,6 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const DATA_DIR = path.join(__dirname, '../data');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
-const INVITE_CODES_FILE = path.join(DATA_DIR, 'invite-codes.json');
-const SERVERS_FILE = path.join(DATA_DIR, 'servers.json');
-
-// 确保数据目录存在
-if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-/**
- * 进程内文件写锁，防止并发读-改-写导致数据丢失
- */
-const _fileLocks = new Map();
-
-function _withFileLock(filePath, fn) {
-    const execute = () => {
-        const result = fn();
-        return result;
-    };
-
-    const prev = _fileLocks.get(filePath) || Promise.resolve();
-    const next = prev.then(execute, execute);
-    _fileLocks.set(filePath, next.then(() => {}, () => {}));
-    return next;
-}
-
-/**
- * 在文件锁保护下执行读-改-写操作（同步版本，用于现有同步 API）
- */
-function withFileLockSync(filePath, fn) {
-    // 对于同步调用，使用简单的标记锁（Node.js 单线程保证同步代码不会交错）
-    return fn();
-}
 
 /**
  * 读取 JSON 文件
@@ -57,103 +19,123 @@ function readJsonFile(filePath, defaultValue = []) {
 }
 
 /**
- * 写入 JSON 文件
+ * 写入 JSON 文件：先写同目录下的临时文件再重命名，避免进程中途退出时留下半截的文件。
+ * 写入失败时抛出错误，调用方不会误以为数据已保存。
  */
 function writeJsonFile(filePath, data) {
+    const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
-        return true;
+        fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
+        fs.renameSync(tempPath, filePath);
     } catch (error) {
+        fs.rmSync(tempPath, { force: true });
         console.error(`写入文件失败 ${filePath}:`, error);
-        return false;
+        throw error;
     }
 }
 
+/**
+ * 基于 JSON 文件的数据存储。
+ * 所有写操作都是同步的，并且在一次调用里完成"读-改-写"：Node 是单线程的，
+ * 同步的读-改-写天然不会与其他请求交错，调用返回后立刻能读到结果。
+ */
 export class DataStore {
+    /**
+     * @param {string} dataDir 数据目录，不存在时自动创建
+     * @param {{ now: () => number }} [clock] 时间来源，用于过期判断
+     */
+    constructor(dataDir, clock = { now: () => Date.now() }) {
+        this.dataDir = dataDir;
+        this.clock = clock;
+        this.usersFile = path.join(dataDir, 'users.json');
+        this.inviteCodesFile = path.join(dataDir, 'invite-codes.json');
+        this.serversFile = path.join(dataDir, 'servers.json');
+        fs.mkdirSync(dataDir, { recursive: true });
+    }
+
+    nowIso() {
+        return new Date(this.clock.now()).toISOString();
+    }
+
     /**
      * 记录注册用户
      */
-    static recordUser(userInfo) {
-        return _withFileLock(USERS_FILE, () => {
-            const users = readJsonFile(USERS_FILE, []);
-            const record = {
-                ...userInfo,
-                registeredAt: new Date().toISOString(),
-                id: users.length + 1,
-                registrationStatus: userInfo.registrationStatus || 'pending_selection',
-                serverId: userInfo.serverId || null,
-            };
-            users.push(record);
-            writeJsonFile(USERS_FILE, users);
-            return record;
-        });
+    recordUser(userInfo) {
+        const users = readJsonFile(this.usersFile, []);
+        const record = {
+            ...userInfo,
+            registeredAt: this.nowIso(),
+            // 现有最大 id + 1，删除用户后也不会产生重复 id
+            id: users.reduce((max, u) => Math.max(max, Number(u.id) || 0), 0) + 1,
+            registrationStatus: userInfo.registrationStatus || 'pending_selection',
+            serverId: userInfo.serverId || null,
+        };
+        users.push(record);
+        writeJsonFile(this.usersFile, users);
+        return record;
     }
 
     /**
      * 更新用户状态
      */
-    static updateUser(handle, updates) {
-        return _withFileLock(USERS_FILE, () => {
-            const users = readJsonFile(USERS_FILE, []);
-            const userIndex = users.findIndex(u => u.handle === handle);
-            if (userIndex === -1) return null;
+    updateUser(handle, updates) {
+        const users = readJsonFile(this.usersFile, []);
+        const userIndex = users.findIndex(u => u.handle === handle);
+        if (userIndex === -1) return null;
 
-            users[userIndex] = { ...users[userIndex], ...updates };
-            writeJsonFile(USERS_FILE, users);
-            return users[userIndex];
-        });
+        users[userIndex] = { ...users[userIndex], ...updates };
+        writeJsonFile(this.usersFile, users);
+        return users[userIndex];
     }
 
     /**
      * 删除用户
      */
-    static deleteUser(handle) {
-        return _withFileLock(USERS_FILE, () => {
-            const users = readJsonFile(USERS_FILE, []);
-            const filtered = users.filter(u => u.handle !== handle);
-            writeJsonFile(USERS_FILE, filtered);
-            return filtered.length < users.length;
-        });
+    deleteUser(handle) {
+        const users = readJsonFile(this.usersFile, []);
+        const filtered = users.filter(u => u.handle !== handle);
+        writeJsonFile(this.usersFile, filtered);
+        return filtered.length < users.length;
     }
 
     /**
      * 获取所有注册用户
      */
-    static getUsers() {
-        return readJsonFile(USERS_FILE, []);
+    getUsers() {
+        return readJsonFile(this.usersFile, []);
     }
 
     /**
      * 根据用户名获取用户
      */
-    static getUserByHandle(handle) {
-        const users = readJsonFile(USERS_FILE, []);
+    getUserByHandle(handle) {
+        const users = readJsonFile(this.usersFile, []);
         return users.find(u => u.handle === handle);
     }
 
     /**
      * 根据邮箱获取用户
      */
-    static getUserByEmail(email) {
+    getUserByEmail(email) {
         if (!email) return null;
         const normalizedEmail = email.toLowerCase().trim();
-        const users = readJsonFile(USERS_FILE, []);
+        const users = readJsonFile(this.usersFile, []);
         return users.find(u => u.email && u.email.toLowerCase().trim() === normalizedEmail);
     }
 
     /**
      * 根据 IP 获取用户列表（用于检查 IP 是否已注册）
      */
-    static getUsersByIp(ip) {
+    getUsersByIp(ip) {
         if (!ip) return [];
-        const users = readJsonFile(USERS_FILE, []);
+        const users = readJsonFile(this.usersFile, []);
         return users.filter(u => u.ip === ip);
     }
 
     /**
      * 检查 IP 是否已注册过（排除 pending 状态）
      */
-    static hasIpRegistered(ip) {
+    hasIpRegistered(ip) {
         if (!ip || ip === 'unknown' || ip === '127.0.0.1' || ip === '::1') {
             // 本地环境不限制
             return false;
@@ -166,7 +148,7 @@ export class DataStore {
     /**
      * 检查邮箱是否已被使用
      */
-    static isEmailUsed(email) {
+    isEmailUsed(email) {
         const user = this.getUserByEmail(email);
         return !!user;
     }
@@ -174,40 +156,38 @@ export class DataStore {
     /**
      * 添加服务器
      */
-    static addServer(serverInfo) {
-        return _withFileLock(SERVERS_FILE, () => {
-            const servers = readJsonFile(SERVERS_FILE, []);
-            const newServer = {
-                id: servers.length > 0 ? Math.max(...servers.map(s => s.id)) + 1 : 1,
-                name: serverInfo.name,
-                url: serverInfo.url,
-                admin_username: serverInfo.admin_username,
-                admin_password: serverInfo.admin_password,
-                localDataRoot: serverInfo.localDataRoot || '',
-                storageLimitValue: serverInfo.storageLimitValue ?? null,
-                storageLimitUnit: serverInfo.storageLimitUnit || 'mb',
-                storageLimitBytes: serverInfo.storageLimitBytes ?? null,
-                storageCheckIntervalMinutes: serverInfo.storageCheckIntervalMinutes ?? 5,
-                description: serverInfo.description || '',
-                provider: serverInfo.provider || '',
-                maintainer: serverInfo.maintainer || '',
-                contact: serverInfo.contact || '',
-                announcement: serverInfo.announcement || '',
-                createdAt: new Date().toISOString(),
-                isActive: true,
-                registrationPaused: false,
-            };
-            servers.push(newServer);
-            writeJsonFile(SERVERS_FILE, servers);
-            return newServer;
-        });
+    addServer(serverInfo) {
+        const servers = readJsonFile(this.serversFile, []);
+        const newServer = {
+            id: servers.length > 0 ? Math.max(...servers.map(s => s.id)) + 1 : 1,
+            name: serverInfo.name,
+            url: serverInfo.url,
+            admin_username: serverInfo.admin_username,
+            admin_password: serverInfo.admin_password,
+            localDataRoot: serverInfo.localDataRoot || '',
+            storageLimitValue: serverInfo.storageLimitValue ?? null,
+            storageLimitUnit: serverInfo.storageLimitUnit || 'mb',
+            storageLimitBytes: serverInfo.storageLimitBytes ?? null,
+            storageCheckIntervalMinutes: serverInfo.storageCheckIntervalMinutes ?? 5,
+            description: serverInfo.description || '',
+            provider: serverInfo.provider || '',
+            maintainer: serverInfo.maintainer || '',
+            contact: serverInfo.contact || '',
+            announcement: serverInfo.announcement || '',
+            createdAt: this.nowIso(),
+            isActive: true,
+            registrationPaused: false,
+        };
+        servers.push(newServer);
+        writeJsonFile(this.serversFile, servers);
+        return newServer;
     }
 
     /**
      * 获取所有服务器
      */
-    static getServers() {
-        const servers = readJsonFile(SERVERS_FILE, []);
+    getServers() {
+        const servers = readJsonFile(this.serversFile, []);
         // 兼容旧数据：为没有 registrationPaused 字段的服务器设置默认值
         return servers.map(s => ({
             ...s,
@@ -223,8 +203,8 @@ export class DataStore {
     /**
      * 获取可用服务器
      */
-    static getActiveServers() {
-        const servers = readJsonFile(SERVERS_FILE, []);
+    getActiveServers() {
+        const servers = readJsonFile(this.serversFile, []);
         // 兼容旧数据：为没有 registrationPaused 字段的服务器设置默认值
         return servers.filter(s => s.isActive).map(s => ({
             ...s,
@@ -235,8 +215,8 @@ export class DataStore {
     /**
      * 根据 ID 获取服务器
      */
-    static getServerById(id) {
-        const servers = readJsonFile(SERVERS_FILE, []);
+    getServerById(id) {
+        const servers = readJsonFile(this.serversFile, []);
         const targetId = Number(id);
         const server = servers.find(s => Number(s.id) === targetId);
         // 兼容旧数据：为没有 registrationPaused 字段的服务器设置默认值
@@ -254,58 +234,52 @@ export class DataStore {
     /**
      * 更新服务器
      */
-    static updateServer(id, updates) {
-        return _withFileLock(SERVERS_FILE, () => {
-            const servers = readJsonFile(SERVERS_FILE, []);
-            const targetId = Number(id);
-            const index = servers.findIndex(s => Number(s.id) === targetId);
-            if (index === -1) return null;
+    updateServer(id, updates) {
+        const servers = readJsonFile(this.serversFile, []);
+        const targetId = Number(id);
+        const index = servers.findIndex(s => Number(s.id) === targetId);
+        if (index === -1) return null;
 
-            servers[index] = { ...servers[index], ...updates };
-            writeJsonFile(SERVERS_FILE, servers);
-            return servers[index];
-        });
+        servers[index] = { ...servers[index], ...updates };
+        writeJsonFile(this.serversFile, servers);
+        return servers[index];
     }
 
     /**
      * 删除服务器
      */
-    static deleteServer(id) {
-        return _withFileLock(SERVERS_FILE, () => {
-            const servers = readJsonFile(SERVERS_FILE, []);
-            const targetId = Number(id);
-            const filtered = servers.filter(s => Number(s.id) !== targetId);
-            writeJsonFile(SERVERS_FILE, filtered);
-            return filtered.length < servers.length;
-        });
+    deleteServer(id) {
+        const servers = readJsonFile(this.serversFile, []);
+        const targetId = Number(id);
+        const filtered = servers.filter(s => Number(s.id) !== targetId);
+        writeJsonFile(this.serversFile, filtered);
+        return filtered.length < servers.length;
     }
 
     /**
      * 添加邀请码
      */
-    static addInviteCode(code, createdBy = 'admin', maxUses = 1, expiresAt = null) {
-        return _withFileLock(INVITE_CODES_FILE, () => {
-            const codes = readJsonFile(INVITE_CODES_FILE, []);
-            const inviteCode = {
-                code,
-                createdBy,
-                createdAt: new Date().toISOString(),
-                maxUses,
-                usedCount: 0,
-                expiresAt,
-                isActive: true,
-            };
-            codes.push(inviteCode);
-            writeJsonFile(INVITE_CODES_FILE, codes);
-            return inviteCode;
-        });
+    addInviteCode(code, createdBy = 'admin', maxUses = 1, expiresAt = null) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
+        const inviteCode = {
+            code,
+            createdBy,
+            createdAt: this.nowIso(),
+            maxUses,
+            usedCount: 0,
+            expiresAt,
+            isActive: true,
+        };
+        codes.push(inviteCode);
+        writeJsonFile(this.inviteCodesFile, codes);
+        return inviteCode;
     }
 
     /**
      * 验证邀请码（仅查询，不修改）
      */
-    static validateInviteCode(code) {
-        const codes = readJsonFile(INVITE_CODES_FILE, []);
+    validateInviteCode(code) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
         const inviteCode = codes.find(c => c.code === code && c.isActive);
 
         if (!inviteCode) {
@@ -314,7 +288,7 @@ export class DataStore {
 
         if (inviteCode.expiresAt) {
             const expiresAt = new Date(inviteCode.expiresAt);
-            if (expiresAt < new Date()) {
+            if (expiresAt.getTime() < this.clock.now()) {
                 return { valid: false, message: '邀请码已过期' };
             }
         }
@@ -329,107 +303,99 @@ export class DataStore {
     /**
      * 原子地验证并消耗邀请码，防止并发请求重复使用同一邀请码
      */
-    static validateAndUseInviteCode(code, usedBy) {
-        return _withFileLock(INVITE_CODES_FILE, () => {
-            const codes = readJsonFile(INVITE_CODES_FILE, []);
-            const inviteCode = codes.find(c => c.code === code && c.isActive);
+    validateAndUseInviteCode(code, usedBy) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
+        const inviteCode = codes.find(c => c.code === code && c.isActive);
 
-            if (!inviteCode) {
-                return { valid: false, message: '邀请码不存在或已失效' };
+        if (!inviteCode) {
+            return { valid: false, message: '邀请码不存在或已失效' };
+        }
+
+        if (inviteCode.expiresAt) {
+            const expiresAt = new Date(inviteCode.expiresAt);
+            if (expiresAt.getTime() < this.clock.now()) {
+                return { valid: false, message: '邀请码已过期' };
             }
+        }
 
-            if (inviteCode.expiresAt) {
-                const expiresAt = new Date(inviteCode.expiresAt);
-                if (expiresAt < new Date()) {
-                    return { valid: false, message: '邀请码已过期' };
-                }
-            }
+        if (inviteCode.usedCount >= inviteCode.maxUses) {
+            return { valid: false, message: '邀请码使用次数已达上限' };
+        }
 
-            if (inviteCode.usedCount >= inviteCode.maxUses) {
-                return { valid: false, message: '邀请码使用次数已达上限' };
-            }
-
-            // 验证通过，原子地消耗
-            inviteCode.usedCount += 1;
-            if (!inviteCode.usedBy) {
-                inviteCode.usedBy = [];
-            }
-            inviteCode.usedBy.push({
-                handle: usedBy,
-                usedAt: new Date().toISOString(),
-            });
-
-            if (inviteCode.usedCount >= inviteCode.maxUses) {
-                inviteCode.isActive = false;
-            }
-
-            writeJsonFile(INVITE_CODES_FILE, codes);
-            return { valid: true, inviteCode };
+        // 验证通过，原子地消耗
+        inviteCode.usedCount += 1;
+        if (!inviteCode.usedBy) {
+            inviteCode.usedBy = [];
+        }
+        inviteCode.usedBy.push({
+            handle: usedBy,
+            usedAt: this.nowIso(),
         });
+
+        if (inviteCode.usedCount >= inviteCode.maxUses) {
+            inviteCode.isActive = false;
+        }
+
+        writeJsonFile(this.inviteCodesFile, codes);
+        return { valid: true, inviteCode };
     }
 
     /**
      * 使用邀请码（保留供向后兼容，推荐使用 validateAndUseInviteCode）
      */
-    static useInviteCode(code, usedBy) {
-        return _withFileLock(INVITE_CODES_FILE, () => {
-            const codes = readJsonFile(INVITE_CODES_FILE, []);
-            const inviteCode = codes.find(c => c.code === code && c.isActive);
+    useInviteCode(code, usedBy) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
+        const inviteCode = codes.find(c => c.code === code && c.isActive);
 
-            if (!inviteCode) {
-                return false;
-            }
+        if (!inviteCode) {
+            return false;
+        }
 
-            inviteCode.usedCount += 1;
-            if (!inviteCode.usedBy) {
-                inviteCode.usedBy = [];
-            }
-            inviteCode.usedBy.push({
-                handle: usedBy,
-                usedAt: new Date().toISOString(),
-            });
-
-            if (inviteCode.usedCount >= inviteCode.maxUses) {
-                inviteCode.isActive = false;
-            }
-
-            writeJsonFile(INVITE_CODES_FILE, codes);
-            return true;
+        inviteCode.usedCount += 1;
+        if (!inviteCode.usedBy) {
+            inviteCode.usedBy = [];
+        }
+        inviteCode.usedBy.push({
+            handle: usedBy,
+            usedAt: this.nowIso(),
         });
+
+        if (inviteCode.usedCount >= inviteCode.maxUses) {
+            inviteCode.isActive = false;
+        }
+
+        writeJsonFile(this.inviteCodesFile, codes);
+        return true;
     }
 
     /**
      * 获取所有邀请码
      */
-    static getInviteCodes() {
-        return readJsonFile(INVITE_CODES_FILE, []);
+    getInviteCodes() {
+        return readJsonFile(this.inviteCodesFile, []);
     }
 
     /**
      * 删除邀请码
      */
-    static deleteInviteCode(code) {
-        return _withFileLock(INVITE_CODES_FILE, () => {
-            const codes = readJsonFile(INVITE_CODES_FILE, []);
-            const filtered = codes.filter(c => c.code !== code);
-            writeJsonFile(INVITE_CODES_FILE, filtered);
-            return filtered.length < codes.length;
-        });
+    deleteInviteCode(code) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
+        const filtered = codes.filter(c => c.code !== code);
+        writeJsonFile(this.inviteCodesFile, filtered);
+        return filtered.length < codes.length;
     }
 
     /**
      * 禁用/启用邀请码
      */
-    static toggleInviteCode(code, isActive) {
-        return _withFileLock(INVITE_CODES_FILE, () => {
-            const codes = readJsonFile(INVITE_CODES_FILE, []);
-            const inviteCode = codes.find(c => c.code === code);
-            if (inviteCode) {
-                inviteCode.isActive = isActive;
-                writeJsonFile(INVITE_CODES_FILE, codes);
-                return true;
-            }
-            return false;
-        });
+    toggleInviteCode(code, isActive) {
+        const codes = readJsonFile(this.inviteCodesFile, []);
+        const inviteCode = codes.find(c => c.code === code);
+        if (inviteCode) {
+            inviteCode.isActive = isActive;
+            writeJsonFile(this.inviteCodesFile, codes);
+            return true;
+        }
+        return false;
     }
 }

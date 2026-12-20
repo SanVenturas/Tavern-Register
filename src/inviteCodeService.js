@@ -1,16 +1,22 @@
 import crypto from 'node:crypto';
-import { DataStore } from './dataStore.js';
 
 /**
  * 邀请码服务
  */
 export class InviteCodeService {
     /**
+     * @param {import('./dataStore.js').DataStore} dataStore
+     */
+    constructor(dataStore) {
+        this.dataStore = dataStore;
+    }
+
+    /**
      * 生成邀请码
      * @param {number} length - 邀请码长度
      * @returns {string}
      */
-    static generateCode(length = 8) {
+    generateCode(length = 8) {
         // 使用数字和大写字母，排除容易混淆的字符（0, O, I, 1）
         const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
         let code = '';
@@ -29,7 +35,7 @@ export class InviteCodeService {
      * @param {string} options.createdBy - 创建者
      * @returns {Array}
      */
-    static createInviteCodes({ count = 1, maxUses = 1, expiresAt = null, createdBy = 'admin' }) {
+    createInviteCodes({ count = 1, maxUses = 1, expiresAt = null, createdBy = 'admin' }) {
         const codes = [];
         for (let i = 0; i < count; i++) {
             let code;
@@ -41,9 +47,9 @@ export class InviteCodeService {
                 if (attempts > 100) {
                     throw new Error('无法生成唯一的邀请码');
                 }
-            } while (DataStore.getInviteCodes().some(c => c.code === code));
+            } while (this.dataStore.getInviteCodes().some(c => c.code === code));
 
-            const inviteCode = DataStore.addInviteCode(code, createdBy, maxUses, expiresAt);
+            const inviteCode = this.dataStore.addInviteCode(code, createdBy, maxUses, expiresAt);
             codes.push(inviteCode);
         }
         return codes;
@@ -52,22 +58,22 @@ export class InviteCodeService {
     /**
      * 验证邀请码（仅查询）
      */
-    static validate(code) {
-        return DataStore.validateInviteCode(code);
+    validate(code) {
+        return this.dataStore.validateInviteCode(code);
     }
 
     /**
      * 原子地验证并消耗邀请码
      */
-    static validateAndUse(code, usedBy) {
-        return DataStore.validateAndUseInviteCode(code, usedBy);
+    validateAndUse(code, usedBy) {
+        return this.dataStore.validateAndUseInviteCode(code, usedBy);
     }
 
     /**
      * 使用邀请码（保留向后兼容）
      */
-    static use(code, usedBy) {
-        return DataStore.useInviteCode(code, usedBy);
+    use(code, usedBy) {
+        return this.dataStore.useInviteCode(code, usedBy);
     }
 }
 

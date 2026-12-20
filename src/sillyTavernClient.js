@@ -48,6 +48,26 @@ function extractSessionCookies(setCookieHeaders) {
     return uniqueParts.join('; ');
 }
 
+/**
+ * 将用户标识规范化为 SillyTavern 使用的格式。
+ * 只允许字母、数字、下划线、减号，其他字符替换为减号；为了兼容性和文件系统安全，转为小写。
+ */
+export function normalizeHandle(handle) {
+    return String(handle ?? '').trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
+}
+
+/**
+ * 默认的 SillyTavern 客户端工厂：给定服务器记录，返回连接该服务器的客户端。
+ * @param {{ url: string, admin_username: string, admin_password: string }} server
+ */
+export function createSillyTavernClient(server) {
+    return new SillyTavernClient({
+        baseUrl: server.url,
+        adminHandle: server.admin_username,
+        adminPassword: server.admin_password,
+    });
+}
+
 export class SillyTavernClient {
     constructor(config) {
         this.baseUrl = config.baseUrl;
@@ -56,10 +76,7 @@ export class SillyTavernClient {
     }
 
     normalizeHandle(handle) {
-        // 移除 kebabCase，避免数字和字母被拆分
-        // 只允许字母、数字、下划线、减号，其他字符替换为减号
-        // 保持原始大小写或转为小写取决于需求，这里为了兼容性和文件系统安全，转为小写
-        return String(handle ?? '').trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
+        return normalizeHandle(handle);
     }
 
     /**

@@ -72,6 +72,10 @@ REGISTER_BASE_URL=https://register.example.com
 # Session 加密密钥
 # 建议修改为随机的长字符串以提高安全性
 SESSION_SECRET=1c3561585f573c24596d81af7dbc1c2a6e085378b9eb4a3fb4bdbd096dacf7b6
+
+# 数据目录（可选）
+# 用户、邀请码、服务器记录保存的位置，默认为项目根目录下的 data/
+# DATA_DIR=/var/lib/tavern-register
 ```
 
 ### 管理员与安全配置（可选）
@@ -326,9 +330,15 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
 - 如果启用了 IP 限制功能（`ENABLE_IP_LIMIT=true`）：
   - 每个 IP 地址只能注册一个账号
   - 本地地址（127.0.0.1、::1）不受此限制
-- 用户注册信息会保存在 `data/users.json` 文件中。
-- 邀请码信息会保存在 `data/invite-codes.json` 文件中。
+- 用户注册信息会保存在数据目录（默认 `data/`，可用 `DATA_DIR` 修改）下的 `users.json` 文件中。
+- 邀请码信息会保存在数据目录下的 `invite-codes.json` 文件中。
 - SillyTavern 基础信息通过官方 API 操作，不直接改动酒馆的数据文件。
+
+开发与测试
+----
+- `npm test` 运行完整测试套件（Node 自带的 `node:test`，无需额外依赖）。
+- 测试在 HTTP 层验证行为，使用假的 SillyTavern 客户端、OAuth 服务、邮件服务和时钟，并为每个测试创建独立的临时数据目录，不需要真实的 SillyTavern 服务器、OAuth 提供商或 SMTP 服务。
+- 应用的装配在 `src/app.js` 的 `createApp` 中；`src/server.js` 是启动脚本，负责监听端口和挂载定时任务。
 
 排错指引
 ----

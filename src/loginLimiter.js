@@ -2,7 +2,8 @@
  * 登录限制器 - 防止暴力破解
  */
 class LoginLimiter {
-    constructor(maxAttempts = 5, lockoutTime = 15 * 60 * 1000) {
+    constructor(maxAttempts = 5, lockoutTime = 15 * 60 * 1000, clock = { now: () => Date.now() }) {
+        this.clock = clock;
         this.maxAttempts = maxAttempts;
         this.lockoutTime = lockoutTime;
         this.attempts = new Map(); // IP -> { count, lockUntil }
@@ -21,8 +22,8 @@ class LoginLimiter {
         }
 
         // 检查是否还在锁定期间
-        if (record.lockUntil && record.lockUntil > Date.now()) {
-            const lockMinutes = Math.ceil((record.lockUntil - Date.now()) / 60000);
+        if (record.lockUntil && record.lockUntil > this.clock.now()) {
+            const lockMinutes = Math.ceil((record.lockUntil - this.clock.now()) / 60000);
             return {
                 allowed: false,
                 lockUntil: new Date(record.lockUntil),
@@ -31,7 +32,7 @@ class LoginLimiter {
         }
 
         // 锁定时间已过，重置
-        if (record.lockUntil && record.lockUntil <= Date.now()) {
+        if (record.lockUntil && record.lockUntil <= this.clock.now()) {
             this.attempts.delete(ip);
             return { allowed: true, remainingAttempts: this.maxAttempts };
         }
@@ -39,7 +40,7 @@ class LoginLimiter {
         // 检查尝试次数
         if (record.count >= this.maxAttempts) {
             // 达到最大尝试次数，锁定
-            const lockUntil = Date.now() + this.lockoutTime;
+            const lockUntil = this.clock.now() + this.lockoutTime;
             record.lockUntil = lockUntil;
             const lockMinutes = Math.ceil(this.lockoutTime / 60000);
             return {
@@ -62,7 +63,7 @@ class LoginLimiter {
     recordFailure(ip) {
         const record = this.attempts.get(ip) || { count: 0 };
         record.count += 1;
-        record.lastAttempt = Date.now();
+        record.lastAttempt = this.clock.now();
         this.attempts.set(ip, record);
     }
 
@@ -78,7 +79,7 @@ class LoginLimiter {
      * 清理过期的记录
      */
     cleanup() {
-        const now = Date.now();
+        const now = this.clock.now();
         for (const [ip, record] of this.attempts.entries()) {
             if (record.lockUntil && record.lockUntil <= now) {
                 // 锁定时间已过，删除记录
