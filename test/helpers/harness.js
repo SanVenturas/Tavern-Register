@@ -31,13 +31,19 @@ export async function startTestApp({ env = {} } = {}) {
     const email = createFakeEmailService();
     const clock = createFakeClock();
 
-    const app = createApp({
-        config,
-        createSillyTavernClient: sillyTavern.factory,
-        oauthService: oauth,
-        emailService: email,
-        clock,
-    });
+    let app;
+    try {
+        app = createApp({
+            config,
+            createSillyTavernClient: sillyTavern.factory,
+            oauthService: oauth,
+            emailService: email,
+            clock,
+        });
+    } catch (error) {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+        throw error;
+    }
 
     const server = await new Promise((resolve) => {
         const s = app.listen(0, '127.0.0.1', () => resolve(s));
