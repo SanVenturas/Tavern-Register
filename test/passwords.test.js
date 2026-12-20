@@ -90,6 +90,50 @@ test('OAuth 用户在验证页提交后，响应里返回随机密码', async ()
     assert.notEqual(res.data.generatedPassword, '123456');
 });
 
+test('手动注册的随机密码只在注册响应里返回，选服页查询用户状态时不再返回', async () => {
+    await addServer(app);
+    const user = app.newSession();
+
+    const register = await user.post('/register', { handle: 'alice', name: 'Alice' });
+
+    assert.equal(typeof register.data.generatedPassword, 'string');
+    const status = await user.get('/api/user/status');
+    assert.equal(status.status, 200);
+    assert.equal(status.data.generatedPassword, undefined);
+});
+
+test('OAuth 验证页注册的随机密码只在提交响应里返回，选服页查询用户状态时不再返回', async () => {
+    await app.close();
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
+    await addServer(app);
+    const user = app.newSession();
+    await completeOAuth(user, 'discord', { id: '201', username: 'dino', displayName: 'Dino' });
+    await app.email.sendVerificationCode('dino@example.test');
+
+    const submit = await user.post('/oauth/invite', {
+        email: 'dino@example.test',
+        emailCode: app.email.lastCodeFor('dino@example.test'),
+    });
+
+    assert.equal(typeof submit.data.generatedPassword, 'string');
+    const status = await user.get('/api/user/status');
+    assert.equal(status.status, 200);
+    assert.equal(status.data.generatedPassword, undefined);
+});
+
+test('OAuth 直接回调注册后，选服页只有第一次查询用户状态时拿到随机密码', async () => {
+    await addServer(app);
+    const user = app.newSession();
+    await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+
+    const first = await user.get('/api/user/status');
+    const second = await user.get('/api/user/status');
+
+    assert.equal(typeof first.data.generatedPassword, 'string');
+    assert.equal(second.status, 200);
+    assert.equal(second.data.generatedPassword, undefined);
+});
+
 test('选服完成后，SillyTavern 收到的就是注册时返回的随机密码', async () => {
     const server = await addServer(app);
     const manual = app.newSession();

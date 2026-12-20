@@ -383,10 +383,21 @@ export function createApp({
     /**
      * 远程注册（选服）需要明文密码：只暂存在服务端会话里，不写进数据文件。
      * 记下所属用户，避免同一浏览器换了账号后把别人的密码用于远程注册。
-     * generated 表示密码由系统生成，需要展示给用户。
+     * showOnSelectServer：系统生成的密码没能在响应里交给用户（OAuth 回调是重定向），
+     * 由选服页第一次查询用户状态时展示一次。
      */
-    function stashPendingPassword(req, handle, password, { generated = false } = {}) {
-        req.session.pendingPassword = { handle, password, generated };
+    function stashPendingPassword(req, handle, password, { showOnSelectServer = false } = {}) {
+        req.session.pendingPassword = { handle, password, showOnSelectServer };
+    }
+
+    /** 取出待在选服页展示的随机密码并标记为已展示；只有第一次调用能拿到 */
+    function takePasswordToShow(req, handle) {
+        const pending = getPendingPassword(req, handle);
+        if (!pending?.showOnSelectServer) {
+            return undefined;
+        }
+        pending.showOnSelectServer = false;
+        return pending.password;
     }
 
     /** 取出暂存给该用户的明文密码，没有时返回 null */
@@ -630,7 +641,7 @@ export function createApp({
 
             // 设置 session，用于后续选服
             req.session.pendingUserHandle = newUser.handle;
-            stashPendingPassword(req, newUser.handle, finalPassword, { generated: Boolean(generatedPassword) });
+            stashPendingPassword(req, newUser.handle, finalPassword);
 
             res.status(201).json({
                 success: true,
@@ -711,10 +722,9 @@ export function createApp({
         const safeUser = { ...user };
         delete safeUser.password;
 
-        // 系统生成的随机密码只在远程注册完成前展示，远程注册成功后从会话中删除
-        const pendingPassword = getPendingPassword(req, user.handle);
-        const generatedPassword = safeUser.registrationStatus !== 'active' && pendingPassword?.generated
-            ? pendingPassword.password
+        // OAuth 回调生成的随机密码没有别的展示途径，只在选服页第一次查询时返回一次
+        const generatedPassword = safeUser.registrationStatus !== 'active'
+            ? takePasswordToShow(req, user.handle)
             : undefined;
 
         res.json({
@@ -1089,7 +1099,7 @@ export function createApp({
                 if (existingUser.registrationStatus !== 'active') {
                     const regeneratedPassword = generatePassword();
                     dataStore.updateUser(existingUser.handle, { password: hashPassword(regeneratedPassword) });
-                    stashPendingPassword(req, existingUser.handle, regeneratedPassword, { generated: true });
+                    stashPendingPassword(req, existingUser.handle, regeneratedPassword, { showOnSelectServer: true });
                 }
 
                 // 清除 OAuth 相关临时状态
@@ -1187,7 +1197,7 @@ export function createApp({
 
             // 设置 session 用于选服
             req.session.pendingUserHandle = newUser.handle;
-            stashPendingPassword(req, newUser.handle, generatedPassword, { generated: true });
+            stashPendingPassword(req, newUser.handle, generatedPassword, { showOnSelectServer: true });
 
             // 跳转到选服页面
             res.redirect('/select-server');
@@ -1354,7 +1364,7 @@ export function createApp({
 
             // 设置 session 用于选服
             req.session.pendingUserHandle = newUser.handle;
-            stashPendingPassword(req, newUser.handle, generatedPassword, { generated: true });
+            stashPendingPassword(req, newUser.handle, generatedPassword);
 
             // 返回用户名、随机密码和后续跳转地址，便于前端在成功弹窗中正确展示
             res.json({
