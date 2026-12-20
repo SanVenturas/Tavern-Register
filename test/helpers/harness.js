@@ -1,3 +1,4 @@
+import { Console } from 'node:console';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -12,9 +13,13 @@ import {
     createFakeSillyTavern,
 } from './fakes.js';
 
-// node --test 通过测试子进程的 stdout 传递测试结果；应用日志混在 stdout 里会偶发
-// "Unable to deserialize cloned data" 导致整个测试文件失败。把日志改走 stderr：仍然可见，但不干扰结果通道。
-console.log = console.error;
+// node --test 通过测试子进程的 stdout 传递序列化的测试结果。应用日志混进 stdout 时，运行器的解析器
+// 会把紧跟在一条结果消息后面的日志文本当成下一条消息的 4 字节长度头；中文开头的日志（如 "[注册审计]"）
+// 第 3 个字节 ≥ 0x80，长度被算成负数，文本被当成序列化数据解析，偶发 "Unable to deserialize cloned data"，
+// 整个测试文件失败。
+// 只改 console.log 不够：console.info / debug / dir / dirxml 各自直接写 stdout，不经过 console.log。
+// 所以整体换成一个两路都写 stderr 的 Console：日志仍然可见，但不进结果通道。只影响测试进程。
+globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr });
 
 export const ADMIN_PASSWORD = 'test-admin-password';
 
