@@ -13,6 +13,7 @@ import {
     normalizeHandle,
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
+import { resolveOAuthIdentity } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
@@ -887,16 +888,18 @@ export function createApp({
             // 获取用户信息
             const userInfo = await oauthService.getUserInfo(provider, accessToken);
 
-            // 生成用户名和显示名称
-            const handle = normalizeHandle(userInfo.username || userInfo.id);
+            // 按"提供商 + 提供商用户 ID"认人，不按用户名；新用户的用户名被占用时追加后缀
+            const oauthId = String(userInfo.id);
+            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username: userInfo.username });
+            const handle = identity.newHandle;
             const displayName = userInfo.displayName || userInfo.username || `用户_${userInfo.id.slice(0, 8)}`;
 
             // 获取客户端 IP（用于 IP 限制检查）
             const forwardedFor = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : '';
             const clientIp = forwardedFor.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
 
-            // 无论当前是否需要邀请码，都先检查本地是否已存在该用户
-            const existingUser = dataStore.getUserByHandle(handle);
+            // 无论当前是否需要邀请码，都先检查本地是否已有绑定该第三方账号的用户
+            const existingUser = identity.user;
             if (existingUser) {
                 // 已注册用户：直接登录（走本地 session），不再重复注册或再次填写邀请码
                 req.session.userHandle = existingUser.handle;
@@ -954,9 +957,10 @@ export function createApp({
             if (config.requireInviteCode || config.requireEmailVerification) {
                 // 将用户信息存入 session
                 req.session.oauthPendingUser = {
-                    handle,
+                    username: userInfo.username,
                     displayName,
                     provider,
+                    oauthId,
                     ip: clientIp,
                 };
 
@@ -980,6 +984,8 @@ export function createApp({
                 email: null, // OAuth 流程不强制要求邮箱
                 inviteCode: null,
                 registrationMethod: `oauth:${provider}`,
+                oauthProvider: provider,
+                oauthId,
                 registrationStatus: 'pending_selection'
             });
 
@@ -1026,6 +1032,10 @@ export function createApp({
 
     // OAuth 邀请码/邮箱验证 API
     app.post('/oauth/invite', async (req, res) => {
+        // 升级前暂存的待注册信息没有提供商用户 ID，无法认人，需要重新走一遍 OAuth
+        if (req.session.oauthPendingUser && !req.session.oauthPendingUser.oauthId) {
+            delete req.session.oauthPendingUser;
+        }
         if (!req.session.oauthPendingUser) {
             return res.status(400).json({
                 success: false,
@@ -1101,10 +1111,13 @@ export function createApp({
         }
 
         try {
-            const { handle, displayName, provider, ip: storedIp } = req.session.oauthPendingUser;
+            const { username, displayName, provider, oauthId, ip: storedIp } = req.session.oauthPendingUser;
 
-            // 检查是否已注册
-            const existingUser = dataStore.getUserByHandle(handle);
+            // 检查是否已注册：同样按"提供商 + 提供商用户 ID"认人；
+            // 新用户的用户名在提交时重新生成，避免暂存期间被别人占用
+            const identity = resolveOAuthIdentity(dataStore, { provider, oauthId, username });
+            const handle = identity.newHandle;
+            const existingUser = identity.user;
             if (existingUser) {
                 delete req.session.oauthPendingUser;
                 req.session.userHandle = existingUser.handle;
@@ -1144,6 +1157,8 @@ export function createApp({
                 email: verifiedEmail,
                 inviteCode: inviteCode ? inviteCode.trim().toUpperCase() : null,
                 registrationMethod: `oauth:${provider}`,
+                oauthProvider: provider,
+                oauthId,
                 registrationStatus: 'pending_selection'
             });
 
