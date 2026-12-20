@@ -1534,7 +1534,8 @@ export function createApp({
             // 将用户关联到 server 信息
             const servers = dataStore.getServers();
             const users = allUsers.slice(startIndex, endIndex).map(u => {
-                const server = servers.find(s => s.id === u.serverId);
+                // 兼容旧数据：serverId 可能是字符串
+                const server = u.serverId != null ? servers.find(s => Number(s.id) === Number(u.serverId)) : undefined;
                 // 排除敏感信息：密码
                 const safeUser = { ...u };
                 delete safeUser.password;

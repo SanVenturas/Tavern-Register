@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { addServer, loginAsAdmin, startTestApp } from './helpers/harness.js';
+import { addServer, loginAsAdmin, seedLegacyUsers, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -53,4 +53,15 @@ test('删除用户后再注册，用户 id 不重复', async () => {
     const ids = list.data.users.map(u => u.id);
     assert.deepEqual(list.data.users.map(u => u.handle).sort(), ['bob', 'carol']);
     assert.equal(new Set(ids).size, ids.length, `重复的 id: ${ids.join(', ')}`);
+});
+
+test('旧数据里用户的服务器 ID 是字符串时，用户列表照样显示服务器名称', async () => {
+    const server = await addServer(app, { name: '老服务器' });
+    seedLegacyUsers(app, [{ handle: 'legacy', registrationMethod: 'manual', serverId: String(server.id) }]);
+    const admin = await loginAsAdmin(app);
+
+    const list = await admin.get('/api/admin/users');
+
+    assert.equal(list.status, 200);
+    assert.equal(list.data.users.find(u => u.handle === 'legacy').serverName, '老服务器');
 });
