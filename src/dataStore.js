@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { systemClock } from './clock.js';
+import { hashPassword, isPasswordHash } from './passwords.js';
 
 /**
  * 读取 JSON 文件
@@ -93,6 +94,26 @@ export class DataStore {
         users[userIndex] = { ...users[userIndex], ...updates };
         writeJsonFile(this.usersFile, users);
         return users[userIndex];
+    }
+
+    /**
+     * 一次性迁移：把旧版本数据文件里以明文保存的密码改存成哈希。
+     * 没有明文密码时不写文件。
+     * @returns {number} 迁移的用户数
+     */
+    hashPlaintextPasswords() {
+        const users = readJsonFile(this.usersFile, []);
+        let migrated = 0;
+        for (const user of users) {
+            if (typeof user.password === 'string' && user.password && !isPasswordHash(user.password)) {
+                user.password = hashPassword(user.password);
+                migrated += 1;
+            }
+        }
+        if (migrated) {
+            writeJsonFile(this.usersFile, users);
+        }
+        return migrated;
     }
 
     /**

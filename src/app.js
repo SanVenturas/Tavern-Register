@@ -98,6 +98,10 @@ export function createApp({
     }
     assertSecureConfig(config);
     const dataStore = new DataStore(config.dataDir, clock);
+    const migratedPasswords = dataStore.hashPlaintextPasswords();
+    if (migratedPasswords) {
+        console.info(`[数据迁移] 已把 ${migratedPasswords} 个用户的明文密码改存为哈希`);
+    }
     const inviteCodeService = new InviteCodeService(dataStore);
 
     /**
@@ -499,15 +503,9 @@ export function createApp({
             });
         }
 
-        // 与本地保存的 scrypt 哈希做常数时间比较
-        const verification = verifyPassword(password, user.password);
-        if (!verification.valid) {
-                return res.status(401).json({ success: false, message: '用户不存在或密码错误' });
-        }
-
-        // 旧数据里的明文密码：比对成功后立即迁移成哈希
-        if (verification.needsRehash) {
-            dataStore.updateUser(user.handle, { password: hashPassword(password) });
+        // 与本地保存的 scrypt 哈希做常数时间比较（旧数据里的明文密码已在启动时迁移成哈希）
+        if (!verifyPassword(password, user.password)) {
+            return res.status(401).json({ success: false, message: '用户不存在或密码错误' });
         }
 
         req.session.userHandle = user.handle;

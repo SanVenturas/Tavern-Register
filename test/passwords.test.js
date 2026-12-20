@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { addServer, seedLegacyUsers, startTestApp } from './helpers/harness.js';
+import { addServer, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -203,17 +203,21 @@ test('手动用户用自己设的密码能登录，用错误密码不能登录',
     assert.equal(right.data.success, true);
 });
 
-test('数据文件里存有明文密码的老用户能用原密码登录，登录后改存哈希', async () => {
-    seedLegacyUsers(app, [
-        { handle: 'legacy', registrationMethod: 'manual', password: 'legacy-plain-secret' },
-    ]);
+test('数据文件里存有明文密码的老用户，启动后数据文件里不再有明文，原密码照样能登录', async () => {
+    await app.close();
+    app = await startTestApp({
+        legacyUsers: [
+            { handle: 'legacy', registrationMethod: 'manual', password: 'legacy-plain-secret' },
+            { handle: 'pending', registrationMethod: 'manual', registrationStatus: 'pending_selection', password: 'pending-plain-secret' },
+            { handle: 'old-oauth', registrationMethod: 'oauth:github', password: 'old-oauth-plain-secret' },
+        ],
+    });
 
-    const first = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
-
-    assert.equal(first.status, 200);
-    assert.ok(!dataDirContents().includes('legacy-plain-secret'), '登录后数据文件里仍有明文密码');
-    const again = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
-    assert.equal(again.status, 200);
+    for (const secret of ['legacy-plain-secret', 'pending-plain-secret', 'old-oauth-plain-secret']) {
+        assert.ok(!dataDirContents().includes(secret), `启动后数据文件里仍有明文密码 ${secret}`);
+    }
+    const right = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
+    assert.equal(right.status, 200);
     const wrong = await app.newSession().post('/api/login', { handle: 'legacy', password: 'wrong' });
     assert.equal(wrong.status, 401);
 });

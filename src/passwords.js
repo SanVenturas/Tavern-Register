@@ -22,45 +22,31 @@ export function hashPassword(password) {
 }
 
 /**
- * 判断存储的值是否为本模块生成的哈希（否则视为旧数据里的明文密码）。
+ * 判断存储的值是否为本模块生成的哈希（否则是旧数据里的明文密码）。
  */
 export function isPasswordHash(stored) {
     return typeof stored === 'string' && stored.startsWith(`${HASH_PREFIX}$`);
 }
 
 /**
- * 常数时间比较两个字符串。先各自做 SHA-256，长度不同也不会提前返回。
- */
-function safeEqualStrings(a, b) {
-    const digestA = crypto.createHash('sha256').update(String(a)).digest();
-    const digestB = crypto.createHash('sha256').update(String(b)).digest();
-    return crypto.timingSafeEqual(digestA, digestB);
-}
-
-/**
- * 校验密码。
- * - 存储值为哈希：用 scrypt 重新计算后常数时间比较。
- * - 存储值为旧数据的明文：常数时间比较，并通过 needsRehash 提示调用方迁移成哈希。
+ * 校验密码：用 scrypt 重新计算后常数时间比较。存储值不是本模块生成的哈希时一律不通过
+ * （旧数据里的明文密码在启动时由 DataStore.hashPlaintextPasswords 迁移）。
  *
- * @returns {{ valid: boolean, needsRehash: boolean }}
+ * @returns {boolean}
  */
 export function verifyPassword(password, stored) {
-    if (typeof password !== 'string' || !password || typeof stored !== 'string' || !stored) {
-        return { valid: false, needsRehash: false };
-    }
-
-    if (!isPasswordHash(stored)) {
-        return { valid: safeEqualStrings(password, stored), needsRehash: true };
+    if (typeof password !== 'string' || !password || !isPasswordHash(stored)) {
+        return false;
     }
 
     const [, saltBase64, hashBase64] = stored.split('$');
     if (!saltBase64 || !hashBase64) {
-        return { valid: false, needsRehash: false };
+        return false;
     }
     const expected = Buffer.from(hashBase64, 'base64');
     if (expected.length !== KEY_LENGTH) {
-        return { valid: false, needsRehash: false };
+        return false;
     }
     const actual = crypto.scryptSync(password, Buffer.from(saltBase64, 'base64'), KEY_LENGTH);
-    return { valid: crypto.timingSafeEqual(actual, expected), needsRehash: false };
+    return crypto.timingSafeEqual(actual, expected);
 }
