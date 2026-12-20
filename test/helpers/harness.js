@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -58,8 +59,11 @@ export async function startTestApp({ env = {} } = {}) {
         oauth,
         email,
         clock,
-        /** 新建一个带独立 Cookie 的浏览器会话 */
-        newSession: () => createSession(baseUrl),
+        /**
+         * 新建一个带独立 Cookie 的浏览器会话。
+         * clientAddress：从本机的哪个地址发出连接（例如 '127.0.0.2'），即服务端看到的对端地址。
+         */
+        newSession: ({ clientAddress } = {}) => createSession(baseUrl, { clientAddress }),
         async close() {
             await new Promise((resolve) => server.close(resolve));
             fs.rmSync(dataDir, { recursive: true, force: true });
@@ -69,8 +73,9 @@ export async function startTestApp({ env = {} } = {}) {
 
 /**
  * 一个维护 Cookie 的 HTTP 会话，不自动跟随重定向。
+ * 默认用 fetch 发请求；指定 clientAddress 时改用 node:http，以便绑定出口地址。
  */
-function createSession(baseUrl) {
+function createSession(baseUrl, { clientAddress } = {}) {
     const cookies = new Map();
 
     async function request(method, pathname, { json, headers = {} } = {}) {
@@ -83,12 +88,14 @@ function createSession(baseUrl) {
             finalHeaders['content-type'] = 'application/json';
             body = JSON.stringify(json);
         }
-        const res = await fetch(baseUrl + pathname, {
-            method,
-            headers: finalHeaders,
-            body,
-            redirect: 'manual',
-        });
+        const res = clientAddress
+            ? await requestFromAddress(baseUrl + pathname, { method, headers: finalHeaders, body, localAddress: clientAddress })
+            : await fetch(baseUrl + pathname, {
+                method,
+                headers: finalHeaders,
+                body,
+                redirect: 'manual',
+            });
         for (const line of res.headers.getSetCookie()) {
             const [pair] = line.split(';');
             const index = pair.indexOf('=');
@@ -110,6 +117,31 @@ function createSession(baseUrl) {
         put: (pathname, json, options) => request('PUT', pathname, { ...options, json }),
         delete: (pathname, options) => request('DELETE', pathname, options),
     };
+}
+
+/**
+ * 用 node:http 从指定的本机地址发请求，返回与 fetch 相同形状的 status / headers / text()。
+ */
+function requestFromAddress(url, { method, headers, body, localAddress }) {
+    return new Promise((resolve, reject) => {
+        const req = http.request(url, { method, headers, localAddress }, (res) => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('error', reject);
+            res.on('end', () => {
+                const responseHeaders = new Headers();
+                for (const [name, value] of Object.entries(res.headers)) {
+                    for (const item of [].concat(value)) {
+                        responseHeaders.append(name, item);
+                    }
+                }
+                const text = Buffer.concat(chunks).toString('utf8');
+                resolve({ status: res.statusCode, headers: responseHeaders, text: async () => text });
+            });
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
 }
 
 /**
@@ -140,4 +172,44 @@ export async function addServer(testApp, overrides = {}) {
         throw new Error(`添加服务器失败: ${res.status} ${res.text}`);
     }
     return res.data.server;
+}
+
+/**
+ * 用假 OAuth 服务走一遍授权 → 回调。
+ * 返回回调响应和所用的会话（默认新建一个会话）。
+ * @param {object} oauthUser 假 OAuth 服务返回的用户信息：{ id, username, displayName }
+ */
+export async function oauthLogin(testApp, provider, oauthUser, session = testApp.newSession()) {
+    testApp.oauth.setNextUser(oauthUser);
+    const auth = await session.get(`/oauth/auth/${provider}`);
+    if (auth.status !== 302) {
+        throw new Error(`OAuth 授权跳转失败: ${auth.status} ${auth.text}`);
+    }
+    const state = new URL(auth.headers.get('location')).searchParams.get('state');
+    const callback = await session.get(`/oauth/callback/${provider}?code=fake-code&state=${state}`);
+    return { session, callback };
+}
+
+/**
+ * 当前会话所在的账号用户名；未登录时为 null。
+ */
+export async function currentHandle(session) {
+    const res = await session.get('/api/user/status');
+    return res.status === 200 ? res.data.handle : null;
+}
+
+/**
+ * 写入旧版本留下的用户记录，用于测试升级后的数据迁移。
+ * 只用于构造"升级前就存在"的数据；测试结果仍然通过 HTTP 观察。
+ */
+export function seedLegacyUsers(testApp, users) {
+    const records = users.map((user, index) => ({
+        id: index + 1,
+        name: user.handle,
+        registeredAt: '2025-01-01T00:00:00.000Z',
+        registrationStatus: 'active',
+        serverId: null,
+        ...user,
+    }));
+    fs.writeFileSync(path.join(testApp.dataDir, 'users.json'), JSON.stringify(records, null, 2));
 }

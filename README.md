@@ -111,6 +111,10 @@ REQUIRE_EMAIL_VERIFICATION=false
 # 开启后每个 IP 地址只能注册一次，防止批量刷号
 ENABLE_IP_LIMIT=false
 
+# 可信代理（可选，部署在反向代理后面时必须配置，详见下文"反向代理与可信代理"）
+# 默认不信任任何 X-Forwarded-For 转发头，只用 TCP 连接的对端地址作为客户端 IP
+# TRUSTED_PROXY=loopback
+
 # 管理员登录页面路径
 # 建议修改此路径以防止暴力破解扫描，例如：/my-secret-login
 ADMIN_LOGIN_PATH=/admin/login
@@ -331,6 +335,38 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
 
 4. **使用 HTTPS**：在生产环境中使用 HTTPS 加密传输，保护密码安全。
 
+### 反向代理与可信代理
+
+注册时的"每个 IP 只能注册一次"、管理员登录锁定，以及用户列表里显示的 IP，都依赖正确的客户端 IP。客户端 IP 统一由 `TRUSTED_PROXY` 决定，取值直接交给 Express 的 [`trust proxy`](https://expressjs.com/en/guide/behind-proxies.html) 设置：
+
+- **不设置（默认）**：不信任任何转发头，客户端 IP 就是 TCP 连接的对端地址。访客自己伪造的 `X-Forwarded-For` 不会生效。
+- **IP / 子网 / 预设名**：只信任来自这些地址的代理所给出的转发头，多个值用逗号分隔。预设名有 `loopback`（127.0.0.1/8、::1）、`linklocal`、`uniquelocal`。
+- **数字**：信任最靠近本服务的 N 层代理，例如 `TRUSTED_PROXY=1`。
+- `true`：信任所有转发头。只有在本服务根本无法被直接访问时才可以这样配置，否则任何人都能伪造 IP。
+
+常见部署方式：
+
+```env
+# Nginx / Caddy 与 TavernRegister 在同一台机器上
+TRUSTED_PROXY=loopback
+
+# 反向代理在内网的另一台机器上
+TRUSTED_PROXY=10.0.0.5
+
+# Cloudflare → Nginx（本机）→ TavernRegister：经过两层代理
+TRUSTED_PROXY=2
+```
+
+反向代理需要把真实客户端地址写进 `X-Forwarded-For`，以 Nginx 为例：
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+> **升级提示**：旧版本会无条件信任 `X-Forwarded-For`。升级后，部署在反向代理后面却没有配置 `TRUSTED_PROXY` 的实例，所有访客的 IP 都会被识别成代理的地址（例如 127.0.0.1），IP 注册限制和登录锁定都会失真，请务必按上文配置。
+
+转发头里不是合法 IP 的值（例如一段 HTML）一律记为 `unknown`。
+
 重要约束
 ----
 - 密码可以为空，留空时将使用默认密码 `123456`。
@@ -344,7 +380,8 @@ Linux.do 默认使用 `https://connect.linux.do` 作为 OAuth 端点，本项目
   - 验证码有效期为 10 分钟，发送间隔为 60 秒
 - 如果启用了 IP 限制功能（`ENABLE_IP_LIMIT=true`）：
   - 每个 IP 地址只能注册一个账号
-  - 本地地址（127.0.0.1、::1）不受此限制
+  - 本地地址（127.0.0.1、::1）和无法识别的 IP（`unknown`）不受此限制
+  - 部署在反向代理后面时必须配置 `TRUSTED_PROXY`，否则所有访客都会被识别成代理的地址
 - 用户注册信息会保存在数据目录（默认 `data/`，可用 `DATA_DIR` 修改）下的 `users.json` 文件中。
 - 邀请码信息会保存在数据目录下的 `invite-codes.json` 文件中。
 - SillyTavern 基础信息通过官方 API 操作，不直接改动酒馆的数据文件。

@@ -121,6 +121,15 @@ export class DataStore {
     }
 
     /**
+     * 根据"OAuth 提供商 + 提供商用户 ID"获取用户
+     */
+    getUserByOAuthIdentity(provider, oauthId) {
+        if (!provider || !oauthId) return null;
+        const users = readJsonFile(this.usersFile, []);
+        return users.find(u => u.oauthProvider === provider && u.oauthId != null && String(u.oauthId) === String(oauthId)) || null;
+    }
+
+    /**
      * 根据邮箱获取用户
      */
     getUserByEmail(email) {
