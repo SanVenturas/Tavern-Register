@@ -267,3 +267,49 @@ test('未登录或被拒绝的上传同样不残留上传文件', async () => {
     assert.equal(wrongServer.status, 403, wrongServer.text);
     assert.deepEqual(fs.readdirSync(app.config.backupUploadDir), []);
 });
+
+test('替换完成后删除旧目录失败，仍然返回成功，用户目录是备份内容', async () => {
+    const alice = await setupAlice();
+    writeTree({ 'alice/old.txt': 'old' });
+    // 文件系统是外部边界：模拟删除旧目录时出错（例如目录被占用）
+    const originalRm = fs.promises.rm;
+    fs.promises.rm = async (target, options) => {
+        if (path.basename(String(target)).startsWith('.trash-')) {
+            throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        }
+        return originalRm(target, options);
+    };
+
+    let res;
+    try {
+        res = await uploadBackup(alice, buildZip({ 'settings.json': '{"theme":"dark"}' }));
+    } finally {
+        fs.promises.rm = originalRm;
+    }
+
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.data.success, true);
+    assert.deepEqual(readTree(path.join(dataRoot, 'alice')), { 'settings.json': '{"theme":"dark"}' });
+});
+
+test('应用备份的日志里记录的是校验过的客户端 IP，转发头里的 HTML 记为 unknown', async () => {
+    app = await startTestApp({ env: { TRUSTED_PROXY: 'loopback' } });
+    const logs = [];
+    const originalLog = console.log;
+    console.log = (...args) => logs.push(args.join(' '));
+    try {
+        const form = new FormData();
+        form.append('backup', new Blob([buildZip({ 'a.txt': 'a' })], { type: 'application/zip' }), 'backup.zip');
+        const res = await app.newSession().postForm('/api/users/backup-apply', form, {
+            headers: { 'x-forwarded-for': '<script>alert(1)</script>' },
+        });
+        assert.equal(res.status, 401);
+    } finally {
+        console.log = originalLog;
+    }
+
+    const entry = logs.find(line => line.includes('backup-apply'));
+    assert.ok(entry, '应该有一条应用备份的日志');
+    assert.ok(!entry.includes('<script>'), entry);
+    assert.match(entry, /"ip":"unknown"/);
+});

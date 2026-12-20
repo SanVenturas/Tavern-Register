@@ -26,9 +26,13 @@ export const ADMIN_PASSWORD = 'test-admin-password';
 /**
  * 启动一个使用临时数据目录和假依赖的应用实例，监听随机端口。
  * 返回 close()，测试结束时调用以关闭服务并删除临时目录。
+ * legacyUsers：启动前就写进数据文件的旧版本用户记录（格式同 seedLegacyUsers），用于测试启动时的数据迁移。
  */
-export async function startTestApp({ env = {} } = {}) {
+export async function startTestApp({ env = {}, legacyUsers } = {}) {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-test-'));
+    if (legacyUsers) {
+        writeLegacyUsers(dataDir, legacyUsers);
+    }
     const config = loadConfig({
         ADMIN_PANEL_PASSWORD: ADMIN_PASSWORD,
         SESSION_SECRET: 'test-session-secret',
@@ -241,6 +245,10 @@ export async function currentHandle(session) {
  * 只用于构造"升级前就存在"的数据；测试结果仍然通过 HTTP 观察。
  */
 export function seedLegacyUsers(testApp, users) {
+    writeLegacyUsers(testApp.dataDir, users);
+}
+
+function writeLegacyUsers(dataDir, users) {
     const records = users.map((user, index) => ({
         id: index + 1,
         name: user.handle,
@@ -249,5 +257,5 @@ export function seedLegacyUsers(testApp, users) {
         serverId: null,
         ...user,
     }));
-    fs.writeFileSync(path.join(testApp.dataDir, 'users.json'), JSON.stringify(records, null, 2));
+    fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify(records, null, 2));
 }

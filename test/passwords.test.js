@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { addServer, seedLegacyUsers, startTestApp } from './helpers/harness.js';
+import { addServer, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -90,6 +90,50 @@ test('OAuth 用户在验证页提交后，响应里返回随机密码', async ()
     assert.notEqual(res.data.generatedPassword, '123456');
 });
 
+test('手动注册的随机密码只在注册响应里返回，选服页查询用户状态时不再返回', async () => {
+    await addServer(app);
+    const user = app.newSession();
+
+    const register = await user.post('/register', { handle: 'alice', name: 'Alice' });
+
+    assert.equal(typeof register.data.generatedPassword, 'string');
+    const status = await user.get('/api/user/status');
+    assert.equal(status.status, 200);
+    assert.equal(status.data.generatedPassword, undefined);
+});
+
+test('OAuth 验证页注册的随机密码只在提交响应里返回，选服页查询用户状态时不再返回', async () => {
+    await app.close();
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
+    await addServer(app);
+    const user = app.newSession();
+    await completeOAuth(user, 'discord', { id: '201', username: 'dino', displayName: 'Dino' });
+    await app.email.sendVerificationCode('dino@example.test');
+
+    const submit = await user.post('/oauth/invite', {
+        email: 'dino@example.test',
+        emailCode: app.email.lastCodeFor('dino@example.test'),
+    });
+
+    assert.equal(typeof submit.data.generatedPassword, 'string');
+    const status = await user.get('/api/user/status');
+    assert.equal(status.status, 200);
+    assert.equal(status.data.generatedPassword, undefined);
+});
+
+test('OAuth 直接回调注册后，选服页只有第一次查询用户状态时拿到随机密码', async () => {
+    await addServer(app);
+    const user = app.newSession();
+    await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+
+    const first = await user.get('/api/user/status');
+    const second = await user.get('/api/user/status');
+
+    assert.equal(typeof first.data.generatedPassword, 'string');
+    assert.equal(second.status, 200);
+    assert.equal(second.data.generatedPassword, undefined);
+});
+
 test('选服完成后，SillyTavern 收到的就是注册时返回的随机密码', async () => {
     const server = await addServer(app);
     const manual = app.newSession();
@@ -159,17 +203,21 @@ test('手动用户用自己设的密码能登录，用错误密码不能登录',
     assert.equal(right.data.success, true);
 });
 
-test('数据文件里存有明文密码的老用户能用原密码登录，登录后改存哈希', async () => {
-    seedLegacyUsers(app, [
-        { handle: 'legacy', registrationMethod: 'manual', password: 'legacy-plain-secret' },
-    ]);
+test('数据文件里存有明文密码的老用户，启动后数据文件里不再有明文，原密码照样能登录', async () => {
+    await app.close();
+    app = await startTestApp({
+        legacyUsers: [
+            { handle: 'legacy', registrationMethod: 'manual', password: 'legacy-plain-secret' },
+            { handle: 'pending', registrationMethod: 'manual', registrationStatus: 'pending_selection', password: 'pending-plain-secret' },
+            { handle: 'old-oauth', registrationMethod: 'oauth:github', password: 'old-oauth-plain-secret' },
+        ],
+    });
 
-    const first = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
-
-    assert.equal(first.status, 200);
-    assert.ok(!dataDirContents().includes('legacy-plain-secret'), '登录后数据文件里仍有明文密码');
-    const again = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
-    assert.equal(again.status, 200);
+    for (const secret of ['legacy-plain-secret', 'pending-plain-secret', 'old-oauth-plain-secret']) {
+        assert.ok(!dataDirContents().includes(secret), `启动后数据文件里仍有明文密码 ${secret}`);
+    }
+    const right = await app.newSession().post('/api/login', { handle: 'legacy', password: 'legacy-plain-secret' });
+    assert.equal(right.status, 200);
     const wrong = await app.newSession().post('/api/login', { handle: 'legacy', password: 'wrong' });
     assert.equal(wrong.status, 401);
 });
@@ -186,23 +234,30 @@ test('OAuth 用户不能用本地密码登录', async () => {
     assert.equal(login.data.success, false);
 });
 
-test('会话过期后再选服，手动用户需要重新设置密码，SillyTavern 收到新密码', async () => {
+test('会话过期后重新登录的未选服手动用户，不用重新设置密码就能选服，SillyTavern 收到原密码', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'alice', name: 'Alice', password: 'alice-own-secret' });
     const later = app.newSession();
-    await later.post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
-
-    const withoutPassword = await later.post('/api/users/bind-server', { serverId: server.id });
-    assert.equal(withoutPassword.status, 409);
-    assert.equal(withoutPassword.data.needsPassword, true);
-    assert.equal(app.sillyTavern.callsTo('registerUser').length, 0);
-
-    const withPassword = await later.post('/api/users/bind-server', { serverId: server.id, password: 'alice-new-secret' });
-    assert.equal(withPassword.status, 200);
-    const [call] = app.sillyTavern.callsTo('registerUser');
-    assert.equal(call.password, 'alice-new-secret');
-    const login = await app.newSession().post('/api/login', { handle: 'alice', password: 'alice-new-secret' });
+    const login = await later.post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
     assert.equal(login.status, 200);
+
+    const bind = await later.post('/api/users/bind-server', { serverId: server.id });
+
+    assert.equal(bind.status, 200);
+    const [call] = app.sillyTavern.callsTo('registerUser');
+    assert.equal(call.handle, 'alice');
+    assert.equal(call.password, 'alice-own-secret');
+});
+
+test('密码首尾的空格在注册和登录时一样被去掉', async () => {
+    await addServer(app);
+    await app.newSession().post('/register', { handle: 'alice', name: 'Alice', password: '  alice-own-secret  ' });
+
+    const padded = await app.newSession().post('/api/login', { handle: 'alice', password: ' alice-own-secret ' });
+    const bare = await app.newSession().post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
+
+    assert.equal(padded.status, 200);
+    assert.equal(bare.status, 200);
 });
 
 test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机密码，并用它完成选服', async () => {
@@ -225,6 +280,34 @@ test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机�
     assert.equal(call.password, newPassword);
 });
 
+test('OAuth 验证页提交时账号已在别处建好但未选服，会拿到新的随机密码并能用它完成选服', async () => {
+    await app.close();
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
+    const server = await addServer(app);
+    const dino = { id: '201', username: 'dino', displayName: 'Dino' };
+    const earlier = app.newSession();
+    const later = app.newSession();
+    await completeOAuth(earlier, 'discord', dino);
+    await completeOAuth(later, 'discord', dino);
+    await app.email.sendVerificationCode('dino@example.test');
+    const created = await later.post('/oauth/invite', {
+        email: 'dino@example.test',
+        emailCode: app.email.lastCodeFor('dino@example.test'),
+    });
+    assert.equal(created.data.success, true);
+
+    const again = await earlier.post('/oauth/invite', { email: 'other@example.test', emailCode: 'whatever' });
+    assert.equal(again.data.isAlreadyRegistered, true);
+    const password = (await earlier.get('/api/user/status')).data.generatedPassword;
+    assert.equal(typeof password, 'string');
+    assert.notEqual(password, created.data.generatedPassword);
+
+    const bind = await earlier.post('/api/users/bind-server', { serverId: server.id });
+    assert.equal(bind.status, 200);
+    const [call] = app.sillyTavern.callsTo('registerUser');
+    assert.equal(call.password, password);
+});
+
 test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于远程注册', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'bob', name: 'Bob', password: 'bob-own-secret' });
@@ -234,7 +317,9 @@ test('同一浏览器先注册再登录另一个账号时，不会把前一个�
 
     const bind = await browser.post('/api/users/bind-server', { serverId: server.id });
 
-    assert.equal(bind.status, 409);
-    assert.equal(bind.data.needsPassword, true);
-    assert.equal(app.sillyTavern.callsTo('registerUser').length, 0);
+    assert.equal(bind.status, 200);
+    const calls = app.sillyTavern.callsTo('registerUser');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].handle, 'bob');
+    assert.equal(calls[0].password, 'bob-own-secret');
 });

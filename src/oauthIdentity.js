@@ -1,7 +1,34 @@
 import { normalizeHandle } from './sillyTavernClient.js';
 
+const OAUTH_METHOD_PREFIX = 'oauth:';
+
 /**
- * OAuth 身份解析：按"提供商 + 提供商用户 ID"认人，不按用户名。
+ * 用户记录里标识"通过某个第三方提供商注册"的字段。
+ * @param {string} provider
+ * @param {string} oauthId 提供商用户 ID
+ */
+export function oauthFields(provider, oauthId) {
+    return { registrationMethod: `${OAUTH_METHOD_PREFIX}${provider}`, oauthProvider: provider, oauthId };
+}
+
+/**
+ * 用户是通过哪个第三方提供商注册的；不是 OAuth 用户时返回 null。
+ * 按 registrationMethod 判断，旧数据里没有 oauthProvider 字段的 OAuth 用户也能识别。
+ * @returns {string | null}
+ */
+export function oauthProviderOf(user) {
+    const method = String(user?.registrationMethod ?? '');
+    return method.startsWith(OAUTH_METHOD_PREFIX) ? method.slice(OAUTH_METHOD_PREFIX.length) : null;
+}
+
+/** 是否为通过第三方登录注册的用户 */
+export function isOAuthUser(user) {
+    return oauthProviderOf(user) !== null;
+}
+
+/**
+ * 查找绑定了该第三方身份的用户，必要时把旧数据里的同名用户关联上（会写数据文件）。
+ * 按"提供商 + 提供商用户 ID"认人，不按用户名。
  *
  * - 已绑定该身份的用户：直接返回。
  * - 旧数据（没有 oauthId 的 OAuth 用户）：只有注册方式是同一提供商、且规范化后的用户名一致时，
@@ -12,7 +39,7 @@ import { normalizeHandle } from './sillyTavernClient.js';
  * @param {{ provider: string, oauthId: string, username?: string }} identity
  * @returns {{ user: object } | { newHandle: string }}
  */
-export function resolveOAuthIdentity(dataStore, { provider, oauthId, username }) {
+export function findOrLinkOAuthUser(dataStore, { provider, oauthId, username }) {
     const id = String(oauthId ?? '').trim();
     if (!id || id === 'undefined' || id === 'null') {
         throw new Error('无法获取第三方账号的用户 ID');
@@ -26,8 +53,8 @@ export function resolveOAuthIdentity(dataStore, { provider, oauthId, username })
     const baseHandle = normalizeHandle(username || id);
 
     const legacy = dataStore.getUserByHandle(baseHandle);
-    if (legacy && !legacy.oauthId && legacy.registrationMethod === `oauth:${provider}`) {
-        return { user: dataStore.updateUser(legacy.handle, { oauthProvider: provider, oauthId: id }) };
+    if (legacy && !legacy.oauthId && oauthProviderOf(legacy) === provider) {
+        return { user: dataStore.updateUser(legacy.handle, oauthFields(provider, id)) };
     }
 
     return { newHandle: availableHandle(dataStore, baseHandle) };
