@@ -133,10 +133,12 @@ export function loadConfig(env = process.env) {
 
     const nodeEnv = env.NODE_ENV || '';
 
+    const dataDir = env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR;
+
     return {
         port,
         // 数据目录：可通过 DATA_DIR 配置，默认仍为项目根目录下的 data/
-        dataDir: env.DATA_DIR && env.DATA_DIR.trim() ? path.resolve(env.DATA_DIR.trim()) : DEFAULT_DATA_DIR,
+        dataDir,
         nodeEnv,
         sessionSecret: env.SESSION_SECRET || '',
         cookieSecure: nodeEnv === 'production' || env.FORCE_HTTPS === 'true',
@@ -164,6 +166,12 @@ export function loadConfig(env = process.env) {
         // 发送验证码的频率限制（每小时），配置无效时回退到默认值
         emailCodeIpHourlyLimit: parsePositiveInt(env.EMAIL_CODE_IP_HOURLY_LIMIT, 5),
         emailCodeGlobalHourlyLimit: parsePositiveInt(env.EMAIL_CODE_GLOBAL_HOURLY_LIMIT, 100),
+        // 备份上传的暂存目录（处理结束后文件即被删除）
+        backupUploadDir: path.join(dataDir, 'uploads'),
+        // 备份恢复上限
+        backupMaxUploadBytes: parsePositiveInt(env.BACKUP_MAX_UPLOAD_MB, 200) * 1024 * 1024,
+        backupMaxEntries: parsePositiveInt(env.BACKUP_MAX_ENTRIES, 20000),
+        backupMaxUncompressedBytes: parsePositiveInt(env.BACKUP_MAX_UNCOMPRESSED_MB, 2048) * 1024 * 1024,
         // IP 限制配置
         enableIpLimit: parseBoolean(env.ENABLE_IP_LIMIT),
         // 可信代理：直接交给 Express 的 trust proxy，默认不信任任何转发头

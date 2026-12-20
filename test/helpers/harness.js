@@ -12,6 +12,10 @@ import {
     createFakeSillyTavern,
 } from './fakes.js';
 
+// node --test 通过测试子进程的 stdout 传递测试结果；应用日志混在 stdout 里会偶发
+// "Unable to deserialize cloned data" 导致整个测试文件失败。把日志改走 stderr：仍然可见，但不干扰结果通道。
+console.log = console.error;
+
 export const ADMIN_PASSWORD = 'test-admin-password';
 
 /**
@@ -53,6 +57,7 @@ export async function startTestApp({ env = {} } = {}) {
     return {
         baseUrl,
         dataDir,
+        config,
         sillyTavern,
         oauth,
         email,
@@ -100,13 +105,16 @@ async function listenOnFetchablePort(app) {
 function createSession(baseUrl, { clientAddress } = {}) {
     const cookies = new Map();
 
-    async function request(method, pathname, { json, headers = {} } = {}) {
+    async function request(method, pathname, { json, form, headers = {} } = {}) {
         const finalHeaders = { ...headers };
         if (cookies.size) {
             finalHeaders.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
         }
         let body;
-        if (json !== undefined) {
+        if (form !== undefined) {
+            // FormData：由 fetch 自动设置 multipart 边界
+            body = form;
+        } else if (json !== undefined) {
             finalHeaders['content-type'] = 'application/json';
             body = JSON.stringify(json);
         }
@@ -136,6 +144,8 @@ function createSession(baseUrl, { clientAddress } = {}) {
     return {
         get: (pathname, options) => request('GET', pathname, options),
         post: (pathname, json, options) => request('POST', pathname, { ...options, json }),
+        /** 以 multipart/form-data 提交（FormData） */
+        postForm: (pathname, form, options) => request('POST', pathname, { ...options, form }),
         put: (pathname, json, options) => request('PUT', pathname, { ...options, json }),
         patch: (pathname, json, options) => request('PATCH', pathname, { ...options, json }),
         delete: (pathname, options) => request('DELETE', pathname, options),
