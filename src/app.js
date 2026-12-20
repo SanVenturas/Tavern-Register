@@ -915,38 +915,39 @@ export function createApp({
      * @returns {Promise<[number, object]>}
      */
     async function applyBackup(req) {
+        const clientIp = getClientIp(req);
         try {
             const handle = req.session.userHandle || req.session.pendingUserHandle;
             if (!handle) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: clientIp }));
                 return [401, { success: false, message: '会话已过期，请重新登录' }];
             }
 
             const user = dataStore.getUserByHandle(handle);
             if (!user) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'user-not-found', handle, ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'user-not-found', handle, ip: clientIp }));
                 return [404, { success: false, message: '用户不存在' }];
             }
 
             const serverId = req.body?.serverId ?? user.serverId;
             if (!serverId || Number(serverId) !== Number(user.serverId)) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-mismatch', handle, serverId, userServerId: user.serverId, ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-mismatch', handle, serverId, userServerId: user.serverId, ip: clientIp }));
                 return [403, { success: false, message: '无权操作该服务器的备份' }];
             }
 
             const server = dataStore.getServerById(serverId);
             if (!server) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-not-found', handle, serverId, ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'server-not-found', handle, serverId, ip: clientIp }));
                 return [404, { success: false, message: '服务器不存在' }];
             }
 
             if (!server.localDataRoot) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-local-data-root', handle, serverId, ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-local-data-root', handle, serverId, ip: clientIp }));
                 return [400, { success: false, message: '仅同机部署可应用备份，请先在服务器管理中配置本体数据目录' }];
             }
 
             if (!req.file) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-file', handle, serverId, ip: req.ip }));
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'missing-file', handle, serverId, ip: clientIp }));
                 return [400, { success: false, message: '未检测到备份文件' }];
             }
 
@@ -966,7 +967,7 @@ export function createApp({
                 serverId,
                 zipPath,
                 userRoot,
-                ip: req.ip,
+                ip: clientIp,
             }));
 
             try {

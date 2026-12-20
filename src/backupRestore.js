@@ -56,7 +56,12 @@ export async function restoreUserBackup({ zipPath, userRoot, maxEntries, maxUnco
         await fsPromises.rm(tempDir, { recursive: true, force: true });
         throw error;
     }
-    await fsPromises.rm(trashDir, { recursive: true, force: true });
+    // 此时用户目录已经替换成功，删除旧目录失败不影响结果，只记一条警告（残留目录以 .trash- 开头）
+    try {
+        await fsPromises.rm(trashDir, { recursive: true, force: true });
+    } catch (error) {
+        console.warn(`[备份恢复] 用户目录已替换，但删除旧目录失败，请手动删除 ${trashDir}：${error?.message || error}`);
+    }
 
     return { entryCount: entries.length };
 }
