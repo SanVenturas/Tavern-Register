@@ -573,7 +573,7 @@ export function createApp({
             console.error('注册请求失败：', error);
             res.status(500).json({
                 success: false,
-                message: '发生未知错误，请稍后再试。',
+                message: error.message ?? '发生未知错误，请稍后再试。',
             });
         }
     });
@@ -683,7 +683,7 @@ export function createApp({
         } catch (error) {
             // SillyTavern 开号失败已在注册 module 里变成 reason，走到这里的只有本系统的 bug
             console.error('选服请求失败：', error);
-            res.status(500).json({ success: false, message: '发生未知错误，请稍后再试。' });
+            res.status(500).json({ success: false, message: `注册失败: ${error.message}` });
         }
     });
 
@@ -974,44 +974,52 @@ export function createApp({
 
     // 补交凭证 API：邀请码 / 邮箱验证
     app.post('/oauth/invite', (req, res) => {
-        const result = registration.registerWithSubmittedCredentials(
-            req.accountSession.credentialsSubmission(),
-            req.body ?? {},
-        );
-        if (!result.ok) {
-            // IP 名额已用完时补交凭证没有意义了，清掉暂存数据；其余失败可以改了凭证再提交
-            if (result.reason === FailureReason.IP_LIMIT_REACHED) {
-                req.accountSession.clearOAuthState();
+        try {
+            const result = registration.registerWithSubmittedCredentials(
+                req.accountSession.credentialsSubmission(),
+                req.body ?? {},
+            );
+            if (!result.ok) {
+                // IP 名额已用完时补交凭证没有意义了，清掉暂存数据；其余失败可以改了凭证再提交
+                if (result.reason === FailureReason.IP_LIMIT_REACHED) {
+                    req.accountSession.clearOAuthState();
+                }
+                return sendRegistrationFailure(res, result);
             }
-            return sendRegistrationFailure(res, result);
-        }
 
-        req.accountSession.clearOAuthState();
-        req.accountSession.switchAccount(result.account.handle);
-        if (result.outcome === EntryOutcome.SIGNED_IN) {
-            // 第三方身份已在别处建档（例如另一个标签页）：直接登录，新生成的密码由选服页展示一次
-            if (result.password) {
-                req.accountSession.stashPassword(result.account.handle, result.password, { showOnSelectServer: true });
+            req.accountSession.clearOAuthState();
+            req.accountSession.switchAccount(result.account.handle);
+            if (result.outcome === EntryOutcome.SIGNED_IN) {
+                // 第三方身份已在别处建档（例如另一个标签页）：直接登录，新生成的密码由选服页展示一次
+                if (result.password) {
+                    req.accountSession.stashPassword(result.account.handle, result.password, { showOnSelectServer: true });
+                }
+                return res.json({
+                    success: false,
+                    isAlreadyRegistered: true,
+                    handle: result.account.handle,
+                    loginUrl: '/select-server',
+                    message: '该账号已完成注册，正在为您直接登录',
+                });
             }
-            return res.json({
-                success: false,
-                isAlreadyRegistered: true,
+
+            // 刚建档：生成的密码只在这次响应里返回
+            req.accountSession.stashPassword(result.account.handle, result.password);
+            res.json({
+                success: true,
                 handle: result.account.handle,
+                generatedPassword: result.password,
+                // 此时账号还是待选服，先进入本系统的选服页，选好服务器后再在那台服务器上开号
                 loginUrl: '/select-server',
-                message: '该账号已完成注册，正在为您直接登录',
+                redirectUrl: '/select-server',
+            });
+        } catch (error) {
+            console.error('补交凭证建档失败:', error);
+            res.status(500).json({
+                success: false,
+                message: error.message || '创建用户失败，请稍后再试',
             });
         }
-
-        // 刚建档：生成的密码只在这次响应里返回
-        req.accountSession.stashPassword(result.account.handle, result.password);
-        res.json({
-            success: true,
-            handle: result.account.handle,
-            generatedPassword: result.password,
-            // 此时账号还是待选服，先进入本系统的选服页，选好服务器后再在那台服务器上开号
-            loginUrl: '/select-server',
-            redirectUrl: '/select-server',
-        });
     });
 
     // 获取可用的 OAuth 提供商

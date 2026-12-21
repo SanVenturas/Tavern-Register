@@ -1,8 +1,9 @@
 // 第三方登录的 HTTP 层：只测注册 module 的结果到重定向、HTML 页面和响应字段的映射，以及会话读写。
 // 第三方身份进入、补交凭证建档的规则在 registration-oauth.test.js 里直接测注册 module。
-import { test, afterEach } from 'node:test';
+import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { DataStore } from '../src/dataStore.js';
 import { addServer, currentHandle, loginAsAdmin, oauthLogin, startTestApp } from './helpers/harness.js';
 
 const OCTO = { id: '42', username: 'octo', displayName: 'Octo' };
@@ -10,6 +11,7 @@ const OCTO = { id: '42', username: 'octo', displayName: 'Octo' };
 let app;
 
 afterEach(async () => {
+    mock.restoreAll();
     await app?.close();
     app = null;
 });
@@ -174,4 +176,17 @@ test('停在补交凭证页后重走第三方登录，回调直接登录或返�
     const failedAgain = await oauthLogin(app, 'github', { id: '7', username: 'mona', displayName: 'Mona' }, failed);
     assert.equal(failedAgain.callback.status, 503);
     assert.equal((await failed.get('/oauth/invite')).headers.get('location'), '/');
+});
+
+test('补交凭证时出现意外错误（例如数据文件写不进去）返回 JSON 500 和错误原文', async () => {
+    const session = await untilCredentialsPage();
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'recordUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await submitEmail(session);
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '磁盘已满' });
 });

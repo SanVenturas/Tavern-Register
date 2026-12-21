@@ -1,9 +1,10 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { DataStore } from '../src/dataStore.js';
 import { addServer, loginAsAdmin, seedLegacyUsers, startTestApp } from './helpers/harness.js';
 
 let app;
@@ -13,6 +14,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    mock.restoreAll();
     await app.close();
 });
 
@@ -225,4 +227,32 @@ test('自己填了密码时，建档响应里不返回 generatedPassword', async
 
     assert.equal(res.status, 201);
     assert.equal(res.data.generatedPassword, undefined);
+});
+
+test('建档时出现意外错误（例如数据文件写不进去）返回 500 和错误原文', async () => {
+    await addServer(app);
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'recordUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '磁盘已满' });
+});
+
+test('选服时出现意外错误（例如数据文件写不进去）返回 500 和“注册失败: ”加错误原文', async () => {
+    const server = await addServer(app);
+    const user = app.newSession();
+    await user.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'updateUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await user.post('/api/users/bind-server', { serverId: server.id });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '注册失败: 磁盘已满' });
 });
