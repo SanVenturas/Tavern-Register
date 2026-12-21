@@ -62,7 +62,7 @@ test('选服完成后，SillyTavern 收到的就是注册时返回的随机密�
     assert.equal(passwords.octo, oauthPassword);
 });
 
-test('远程注册完成后，不再返回随机密码', async () => {
+test('选服完成后，不再返回随机密码', async () => {
     const server = await addServer(app);
     const user = app.newSession();
     await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
@@ -189,7 +189,7 @@ test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机�
     assert.equal(call.password, newPassword);
 });
 
-test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于远程注册', async () => {
+test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于选服', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'bob', name: 'Bob', password: 'bob-own-secret' });
     const browser = app.newSession();

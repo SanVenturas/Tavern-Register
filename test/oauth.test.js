@@ -1,8 +1,9 @@
 // 第三方登录的 HTTP 层：只测注册 module 的结果到重定向、HTML 页面和响应字段的映射，以及会话读写。
 // 第三方身份进入、补交凭证建档的规则在 registration-oauth.test.js 里直接测注册 module。
-import { test, afterEach } from 'node:test';
+import { test, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { DataStore } from '../src/dataStore.js';
 import { addServer, currentHandle, loginAsAdmin, oauthLogin, startTestApp } from './helpers/harness.js';
 
 const OCTO = { id: '42', username: 'octo', displayName: 'Octo' };
@@ -10,6 +11,7 @@ const OCTO = { id: '42', username: 'octo', displayName: 'Octo' };
 let app;
 
 afterEach(async () => {
+    mock.restoreAll();
     await app?.close();
     app = null;
 });
@@ -142,4 +144,88 @@ test('补交凭证的失败按 reason 映射状态码：暂存数据已失效 40
     for (const res of [expired, badInvite, noServer]) {
         assert.equal(res.data.success, false);
     }
+});
+
+test('OAuth 回调的 state 对不上或没有授权码时，会话里第三方登录的临时状态全部清掉，包括暂存的补交凭证数据', async () => {
+    const badStateSession = await untilCredentialsPage();
+    await badStateSession.get('/oauth/auth/github');
+    const badState = await badStateSession.get('/oauth/callback/github?code=fake-code&state=wrong');
+    assert.equal(badState.status, 400);
+    assert.equal((await badStateSession.get('/oauth/invite')).headers.get('location'), '/');
+
+    const noCodeSession = (await oauthLogin(app, 'github', OCTO)).session;
+    assert.equal((await noCodeSession.get('/oauth/invite')).status, 200);
+    const auth = await noCodeSession.get('/oauth/auth/github');
+    const state = new URL(auth.headers.get('location')).searchParams.get('state');
+    const noCode = await noCodeSession.get(`/oauth/callback/github?state=${state}`);
+    assert.equal(noCode.status, 400);
+    assert.equal((await noCodeSession.get('/oauth/invite')).headers.get('location'), '/');
+});
+
+test('停在补交凭证页后重走第三方登录，回调直接登录或返回错误页时，丢掉之前暂存的补交凭证数据', async () => {
+    const signedIn = await untilCredentialsPage();
+    await submitEmail((await oauthLogin(app, 'github', OCTO)).session);
+    const again = await oauthLogin(app, 'github', OCTO, signedIn);
+    assert.equal(again.callback.headers.get('location'), '/select-server');
+    assert.equal((await signedIn.get('/oauth/invite')).headers.get('location'), '/');
+
+    const failed = (await oauthLogin(app, 'github', { id: '7', username: 'mona', displayName: 'Mona' })).session;
+    const admin = await loginAsAdmin(app);
+    const [server] = (await admin.get('/api/admin/servers')).data.servers;
+    assert.equal((await admin.put(`/api/admin/servers/${server.id}`, { registrationPaused: true })).status, 200);
+    const failedAgain = await oauthLogin(app, 'github', { id: '7', username: 'mona', displayName: 'Mona' }, failed);
+    assert.equal(failedAgain.callback.status, 503);
+    assert.equal((await failed.get('/oauth/invite')).headers.get('location'), '/');
+});
+
+test('补交凭证时出现意外错误（例如数据文件写不进去）返回 JSON 500 和错误原文', async () => {
+    const session = await untilCredentialsPage();
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'recordUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await submitEmail(session);
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '磁盘已满' });
+});
+
+test('补交凭证时同时没有开放的服务器、IP 名额也已用完，先报没有开放的服务器（503）', async () => {
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true', ENABLE_IP_LIMIT: 'true' } });
+    const server = await addServer(app);
+    // 本机回环地址不受 IP 限制，换一个访客地址
+    const visitor = { clientAddress: '127.0.0.2' };
+    const { session, callback } = await oauthLogin(app, 'github', OCTO, app.newSession(visitor));
+    assert.equal(callback.headers.get('location'), '/oauth/invite');
+    await app.email.sendVerificationCode('alice@example.test');
+    const alice = await app.newSession(visitor).post('/register', {
+        handle: 'alice',
+        name: 'Alice',
+        email: 'alice@example.test',
+        emailCode: app.email.lastCodeFor('alice@example.test'),
+    });
+    assert.equal(alice.status, 201);
+    const admin = await loginAsAdmin(app);
+    assert.equal((await admin.put(`/api/admin/servers/${server.id}`, { registrationPaused: true })).status, 200);
+
+    const res = await submitEmail(session);
+
+    assert.equal(res.status, 503);
+    assert.deepEqual(res.data, { success: false, message: '暂无可用服务器，请稍后再试' });
+});
+
+test('OAuth 建档的审计日志时间戳取自应用注入的时钟', async () => {
+    app = await startTestApp();
+    await addServer(app);
+    app.clock.advance(3 * 24 * 60 * 60 * 1000);
+    const auditLines = [];
+    mock.method(console, 'info', (line) => auditLines.push(line));
+
+    await oauthLogin(app, 'github', OCTO);
+
+    const audit = auditLines.filter(line => line.startsWith('[OAuth注册审计]'));
+    assert.equal(audit.length, 1);
+    assert.match(audit[0], /时间 2026-01-04T00:00:00\.000Z，/);
+    assert.match(audit[0], /提供商 github，用户名 octo/);
 });

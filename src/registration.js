@@ -10,13 +10,14 @@
 import { normalizeHandle } from './sillyTavernClient.js';
 import { generatePassword, hashPassword } from './passwords.js';
 import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
+import { AccountStatus, isProvisioned } from './accountStatus.js';
 
 /** 业务失败的原因（固定枚举）。路由按它映射状态码，不再匹配报错文案 */
 export const FailureReason = Object.freeze({
     INVALID_INPUT: 'invalid_input',
     NO_OPEN_SERVER: 'no_open_server',
     IP_LIMIT_REACHED: 'ip_limit_reached',
-    /** 附带 existingAccount: { registrationMethod, registeredAt } */
+    /** message 里写明原账号的注册方式和注册时间 */
     HANDLE_TAKEN: 'handle_taken',
     INVALID_INVITE_CODE: 'invalid_invite_code',
     INVALID_EMAIL: 'invalid_email',
@@ -27,7 +28,7 @@ export const FailureReason = Object.freeze({
     /** 会话里暂存的补交凭证数据没有了（过期或升级前的旧数据） */
     CREDENTIALS_SUBMISSION_EXPIRED: 'credentials_submission_expired',
     // ---- 选服 ----
-    ALREADY_ACTIVE: 'already_active',
+    ALREADY_PROVISIONED: 'already_provisioned',
     /** 服务器不存在或已停用 */
     SERVER_UNAVAILABLE: 'server_unavailable',
     SERVER_REGISTRATION_PAUSED: 'server_registration_paused',
@@ -52,7 +53,8 @@ export const EntryOutcome = Object.freeze({
 /** 系统不要求注册凭证时，第三方身份直接建档用的空凭证 */
 const NO_CREDENTIALS = Object.freeze({ inviteCode: null, email: null, emailCode: null });
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** 邮箱格式（建档和发送验证码共用） */
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 各输入字段的长度上限（去掉首尾空格之后） */
 const MAX_LENGTH = {
@@ -90,11 +92,11 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
     function normalizeCredentials(fields) {
         const submitted = {};
         if (config.requireInviteCode) {
-            submitted.inviteCode = text(fields.inviteCode);
+            submitted.inviteCode = trimmedOrEmpty(fields.inviteCode);
         }
         if (config.requireEmailVerification) {
-            submitted.email = text(fields.email);
-            submitted.emailCode = text(fields.emailCode);
+            submitted.email = trimmedOrEmpty(fields.email);
+            submitted.emailCode = trimmedOrEmpty(fields.emailCode);
         }
         const tooLong = firstTooLong(submitted);
         if (tooLong) {
@@ -136,7 +138,6 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         return failure(
             FailureReason.HANDLE_TAKEN,
             `该用户名已被注册（注册方式：${registrationMethodText(existing)}，注册时间：${registeredAt}）`,
-            { existingAccount: { registrationMethod: existing.registrationMethod, registeredAt: existing.registeredAt } },
         );
     }
 
@@ -196,7 +197,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         const account = dataStore.recordUser({
             ...record,
             password: hashPassword(password),
-            registrationStatus: 'pending_selection',
+            registrationStatus: AccountStatus.AWAITING_SELECTION,
         });
         if (record.inviteCode) {
             const consumed = inviteCodeService.consume(record.inviteCode, account.handle);
@@ -213,7 +214,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
      * 重新生成一个并更新本地哈希，由调用方暂存并在选服页展示一次。
      */
     function signIn(account) {
-        if (account.registrationStatus === 'active') {
+        if (isProvisioned(account)) {
             return { ok: true, outcome: EntryOutcome.SIGNED_IN, account };
         }
         const password = generatePassword();
@@ -246,7 +247,11 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
 
     /** 整理手动建档的全部输入 */
     function normalizeManualInput(fields) {
-        const raw = { handle: text(fields.handle), name: text(fields.name), password: text(fields.password) };
+        const raw = {
+            handle: trimmedOrEmpty(fields.handle),
+            name: trimmedOrEmpty(fields.name),
+            password: trimmedOrEmpty(fields.password),
+        };
         if (!raw.handle) {
             return failure(FailureReason.INVALID_INPUT, '用户标识不能为空');
         }
@@ -257,13 +262,13 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         if (tooLong) {
             return tooLong;
         }
-        const proof = normalizeCredentials(fields);
-        if (!proof.ok) {
-            return proof;
+        const normalizedCredentials = normalizeCredentials(fields);
+        if (!normalizedCredentials.ok) {
+            return normalizedCredentials;
         }
         return {
             ok: true,
-            input: { handle: normalizeHandle(raw.handle), name: raw.name, password: raw.password, ...proof.credentials },
+            input: { handle: normalizeHandle(raw.handle), name: raw.name, password: raw.password, ...normalizedCredentials.credentials },
         };
     }
 
@@ -280,7 +285,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         if (isOAuthUser(account)) {
             return failure(FailureReason.NEEDS_OAUTH, '会话已过期，请重新通过第三方登录完成注册');
         }
-        const value = text(newPassword);
+        const value = trimmedOrEmpty(newPassword);
         if (!value) {
             return failure(FailureReason.NEEDS_PASSWORD, '会话已过期，请重新设置密码后再选择服务器');
         }
@@ -416,8 +421,8 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             if (!serverId) {
                 return failure(FailureReason.INVALID_INPUT, '请选择一个服务器');
             }
-            if (account.registrationStatus === 'active') {
-                return failure(FailureReason.ALREADY_ACTIVE, '该用户已激活');
+            if (isProvisioned(account)) {
+                return failure(FailureReason.ALREADY_PROVISIONED, '该用户已激活');
             }
             const server = dataStore.getServerById(serverId);
             if (!server || !server.isActive) {
@@ -445,7 +450,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             }
             const updated = dataStore.updateUser(account.handle, {
                 serverId: server.id,
-                registrationStatus: 'active',
+                registrationStatus: AccountStatus.PROVISIONED,
                 ...(password.reset ? { password: hashPassword(password.value) } : {}),
             });
             return { ok: true, account: updated, loginUrl: `${server.url}/login` };
@@ -454,8 +459,8 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
 }
 
 /** 业务失败的结果 */
-function failure(reason, message, details = {}) {
-    return { ok: false, reason, message, ...details };
+function failure(reason, message) {
+    return { ok: false, reason, message };
 }
 
 /** 用户名被占用时，提示里展示的原账号注册方式 */
@@ -477,7 +482,7 @@ function firstTooLong(values) {
     return null;
 }
 
-/** 请求里的字段：不是字符串时当作空，去掉首尾空格 */
-function text(value) {
+/** 请求里的字段去掉首尾空格；不是字符串时当作空字符串 */
+function trimmedOrEmpty(value) {
     return typeof value === 'string' ? value.trim() : '';
 }

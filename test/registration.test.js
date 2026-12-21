@@ -1,9 +1,10 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { DataStore } from '../src/dataStore.js';
 import { addServer, loginAsAdmin, seedLegacyUsers, startTestApp } from './helpers/harness.js';
 
 let app;
@@ -13,6 +14,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    mock.restoreAll();
     await app.close();
 });
 
@@ -109,22 +111,22 @@ test('选服失败的原因映射成对应的状态码：没选服务器 400、�
     const paused = await addServer(app);
     const admin = await loginAsAdmin(app);
     await admin.put(`/api/admin/servers/${paused.id}`, { registrationPaused: true });
-    const pending = app.newSession();
-    await pending.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
-    const active = app.newSession();
-    await active.post('/register', { handle: 'bob', name: 'Bob', password: 'bob-password' });
-    assert.equal((await active.post('/api/users/bind-server', { serverId: server.id })).status, 200);
+    const awaitingSelection = app.newSession();
+    await awaitingSelection.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+    const provisioned = app.newSession();
+    await provisioned.post('/register', { handle: 'bob', name: 'Bob', password: 'bob-password' });
+    assert.equal((await provisioned.post('/api/users/bind-server', { serverId: server.id })).status, 200);
 
-    const noServer = await pending.post('/api/users/bind-server', {});
-    const alreadyActive = await active.post('/api/users/bind-server', { serverId: server.id });
-    const missing = await pending.post('/api/users/bind-server', { serverId: 999 });
-    const pausedResult = await pending.post('/api/users/bind-server', { serverId: paused.id });
+    const noServer = await awaitingSelection.post('/api/users/bind-server', {});
+    const alreadyProvisioned = await provisioned.post('/api/users/bind-server', { serverId: server.id });
+    const missing = await awaitingSelection.post('/api/users/bind-server', { serverId: 999 });
+    const pausedResult = await awaitingSelection.post('/api/users/bind-server', { serverId: paused.id });
 
     assert.equal(noServer.status, 400);
-    assert.equal(alreadyActive.status, 400);
+    assert.equal(alreadyProvisioned.status, 400);
     assert.equal(missing.status, 404);
     assert.equal(pausedResult.status, 403);
-    for (const res of [noServer, alreadyActive, missing, pausedResult]) {
+    for (const res of [noServer, alreadyProvisioned, missing, pausedResult]) {
         assert.equal(res.data.success, false);
         assert.equal(typeof res.data.message, 'string');
     }
@@ -134,7 +136,7 @@ test('选服失败的原因映射成对应的状态码：没选服务器 400、�
  * 让会话里的当前账号回到待选服、且会话里没有它的暂存密码（相当于暂存密码随旧会话丢了）：
  * 先正常选服（成功后暂存密码被清除），再把数据文件里的账号改回待选服。
  */
-async function pendingSessionWithoutStash(account) {
+async function awaitingSelectionWithoutStash(account) {
     const first = await addServer(app, { url: 'http://st-first.test:8000' });
     const browser = app.newSession();
     await browser.post('/register', { handle: account.handle, name: account.handle, password: 'first-password' });
@@ -146,7 +148,7 @@ async function pendingSessionWithoutStash(account) {
 }
 
 test('会话里没有暂存密码时，手动建档的账号返回 409 和 needsPassword；带上新密码重试即可开号，之后用新密码能登录', async () => {
-    const { browser, server } = await pendingSessionWithoutStash({ handle: 'alice', registrationMethod: 'manual' });
+    const { browser, server } = await awaitingSelectionWithoutStash({ handle: 'alice', registrationMethod: 'manual' });
 
     const needsPassword = await browser.post('/api/users/bind-server', { serverId: server.id });
 
@@ -163,7 +165,7 @@ test('会话里没有暂存密码时，手动建档的账号返回 409 和 needs
 });
 
 test('会话里没有暂存密码时，第三方登录的账号返回 409 和 needsOAuth', async () => {
-    const { browser, server } = await pendingSessionWithoutStash({
+    const { browser, server } = await awaitingSelectionWithoutStash({
         handle: 'alice', registrationMethod: 'oauth:github', oauthProvider: 'github', oauthId: '101',
     });
 
@@ -225,4 +227,46 @@ test('自己填了密码时，建档响应里不返回 generatedPassword', async
 
     assert.equal(res.status, 201);
     assert.equal(res.data.generatedPassword, undefined);
+});
+
+test('建档时出现意外错误（例如数据文件写不进去）返回 500 和错误原文', async () => {
+    await addServer(app);
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'recordUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '磁盘已满' });
+});
+
+test('选服时出现意外错误（例如数据文件写不进去）返回 500 和“注册失败: ”加错误原文', async () => {
+    const server = await addServer(app);
+    const user = app.newSession();
+    await user.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+    mock.method(console, 'error', () => {});
+    mock.method(DataStore.prototype, 'updateUser', () => {
+        throw new Error('磁盘已满');
+    });
+
+    const res = await user.post('/api/users/bind-server', { serverId: server.id });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.data, { success: false, message: '注册失败: 磁盘已满' });
+});
+
+test('建档的审计日志时间戳取自应用注入的时钟', async () => {
+    await addServer(app);
+    app.clock.advance(3 * 24 * 60 * 60 * 1000);
+    const auditLines = [];
+    mock.method(console, 'info', (line) => auditLines.push(line));
+
+    await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
+
+    const audit = auditLines.filter(line => line.startsWith('[注册审计]'));
+    assert.equal(audit.length, 1);
+    assert.match(audit[0], /时间 2026-01-04T00:00:00\.000Z，/);
+    assert.match(audit[0], /用户名 alice/);
 });

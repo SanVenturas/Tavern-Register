@@ -23,10 +23,9 @@ import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
 import { createAccountSession } from './accountSession.js';
-import { createRegistration, EntryOutcome, FailureReason } from './registration.js';
+import { createRegistration, EMAIL_PATTERN, EntryOutcome, FailureReason } from './registration.js';
+import { AccountStatus, isProvisioned } from './accountStatus.js';
 import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 注册 module 的业务失败原因对应的 HTTP 状态码 */
 const REGISTRATION_FAILURE_STATUS = {
@@ -42,7 +41,7 @@ const REGISTRATION_FAILURE_STATUS = {
     // ---- 第三方身份 ----
     [FailureReason.CREDENTIALS_SUBMISSION_EXPIRED]: 400,
     // ---- 选服 ----
-    [FailureReason.ALREADY_ACTIVE]: 400,
+    [FailureReason.ALREADY_PROVISIONED]: 400,
     [FailureReason.SERVER_UNAVAILABLE]: 404,
     [FailureReason.SERVER_REGISTRATION_PAUSED]: 403,
     [FailureReason.NEEDS_PASSWORD]: 409,
@@ -112,6 +111,17 @@ function escapeHtml(value) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+/**
+ * 第三方身份进入后把会话切换到这个账号。注册 module 带回了新生成的密码时暂存它，由选服页展示一次：
+ * 回调是重定向，补交凭证时的“已有账号”也不在响应里返回密码，没有别的途径交给用户。
+ */
+function switchToEnteredAccount(accountSession, { account, password }) {
+    accountSession.switchAccount(account.handle);
+    if (password) {
+        accountSession.stashPassword(account.handle, password, { showOnSelectServer: true });
+    }
 }
 
 function appendLog(message) {
@@ -321,7 +331,7 @@ export function createApp({
     app.use(express.json());
     app.use(express.urlencoded({ extended: false }));
 
-    // 会话配置（用于存储 OAuth state 和 pending 用户）
+    // 会话配置（用于暂存第三方登录握手、补交凭证数据和选服要用的明文密码）
     app.use(session({
         secret: config.sessionSecret,
         resave: false,
@@ -532,8 +542,8 @@ export function createApp({
         }
 
         req.accountSession.switchAccount(user.handle);
-        // 还没选服的用户：暂存刚验证过的明文密码，选服时用它远程注册
-        if (user.registrationStatus !== 'active') {
+        // 待选服的账号：暂存刚验证过的明文密码，选服时用它在服务器上开号
+        if (!isProvisioned(user)) {
             req.accountSession.stashPassword(user.handle, password);
         }
         res.json({ success: true, redirectUrl: '/select-server' });
@@ -573,7 +583,7 @@ export function createApp({
             console.error('注册请求失败：', error);
             res.status(500).json({
                 success: false,
-                message: '发生未知错误，请稍后再试。',
+                message: error.message ?? '发生未知错误，请稍后再试。',
             });
         }
     });
@@ -583,19 +593,19 @@ export function createApp({
         try {
             const handle = req.accountSession.currentAccount();
             const user = handle ? dataStore.getUserByHandle(handle) : null;
-            const isRegistered = user && user.registrationStatus === 'active';
+            const provisioned = isProvisioned(user);
 
             const allUsers = dataStore.getUsers();
             const allServers = dataStore.getActiveServers();
 
-            // 对于已注册用户，显示所有服务器（包括暂停注册的），但标记暂停状态
-            // 对于未注册用户，只显示未暂停注册的服务器
-            const filteredServers = isRegistered 
-                ? allServers  // 已注册用户可以看到所有服务器
-                : allServers.filter(s => !s.registrationPaused);  // 未注册用户只能看到未暂停的服务器
+            // 已开通的账号看得到所有服务器（包括暂停注册的），并标记暂停状态；
+            // 待选服的账号（或没有当前账号）只看得到没暂停注册的服务器
+            const filteredServers = provisioned
+                ? allServers
+                : allServers.filter(s => !s.registrationPaused);
 
             const servers = filteredServers.map(s => {
-                // 兼容旧数据：旧用户记录里的 serverId 或 server.id 可能是字符串
+                // 兼容旧数据：旧账号记录里的 serverId 或 server.id 可能是字符串
                 const serverNumericId = Number(s.id);
                 const registeredUserCount = allUsers.filter(u => {
                     if (u.serverId == null) return false;
@@ -641,7 +651,7 @@ export function createApp({
         delete safeUser.password;
 
         // OAuth 回调生成的随机密码没有别的展示途径，只在选服页第一次查询时返回一次
-        const generatedPassword = safeUser.registrationStatus !== 'active'
+        const generatedPassword = !isProvisioned(safeUser)
             ? req.accountSession.takePasswordToShow()
             : undefined;
 
@@ -683,7 +693,7 @@ export function createApp({
         } catch (error) {
             // SillyTavern 开号失败已在注册 module 里变成 reason，走到这里的只有本系统的 bug
             console.error('选服请求失败：', error);
-            res.status(500).json({ success: false, message: '发生未知错误，请稍后再试。' });
+            res.status(500).json({ success: false, message: `注册失败: ${error.message}` });
         }
     });
 
@@ -897,8 +907,10 @@ export function createApp({
         const { provider } = req.params;
         const { code, state } = req.query;
 
-        // 验证并消费握手：无论成败，这次握手都作废
+        // 验证并消费握手：无论成败，这次握手都作废。之前暂存的补交凭证数据也一并丢掉：
+        // 这次回调要么失败，要么直接登录、建档，要么重新暂存一份
         const handshake = req.accountSession.consumeOAuthHandshake(state);
+        req.accountSession.clearOAuthState();
         if (!handshake) {
             return res.status(400).send(`
                 <html>
@@ -948,11 +960,8 @@ export function createApp({
                 req.accountSession.stashCredentialsSubmission(entered.submission);
                 return res.redirect('/oauth/invite');
             }
-            // 已有账号直接登录，或刚建档。回调是重定向，新生成的密码由选服页展示一次
-            req.accountSession.switchAccount(entered.account.handle);
-            if (entered.password) {
-                req.accountSession.stashPassword(entered.account.handle, entered.password, { showOnSelectServer: true });
-            }
+            // 已有账号直接登录，或刚建档
+            switchToEnteredAccount(req.accountSession, entered);
             res.redirect('/select-server');
 
         } catch (error) {
@@ -962,7 +971,7 @@ export function createApp({
         }
     });
 
-    // OAuth 邀请码验证页面
+    // 补交凭证页
     app.get('/oauth/invite', (req, res) => {
         if (!req.accountSession.credentialsSubmission()) {
             return res.redirect('/');
@@ -972,44 +981,50 @@ export function createApp({
 
     // 补交凭证 API：邀请码 / 邮箱验证
     app.post('/oauth/invite', (req, res) => {
-        const result = registration.registerWithSubmittedCredentials(
-            req.accountSession.credentialsSubmission(),
-            req.body ?? {},
-        );
-        if (!result.ok) {
-            // IP 名额已用完时补交凭证没有意义了，清掉暂存数据；其余失败可以改了凭证再提交
-            if (result.reason === FailureReason.IP_LIMIT_REACHED) {
-                req.accountSession.clearOAuthState();
+        try {
+            const result = registration.registerWithSubmittedCredentials(
+                req.accountSession.credentialsSubmission(),
+                req.body ?? {},
+            );
+            if (!result.ok) {
+                // IP 名额已用完时补交凭证没有意义了，清掉暂存数据；其余失败可以改了凭证再提交
+                if (result.reason === FailureReason.IP_LIMIT_REACHED) {
+                    req.accountSession.clearOAuthState();
+                }
+                return sendRegistrationFailure(res, result);
             }
-            return sendRegistrationFailure(res, result);
-        }
 
-        req.accountSession.clearOAuthState();
-        req.accountSession.switchAccount(result.account.handle);
-        if (result.outcome === EntryOutcome.SIGNED_IN) {
-            // 第三方身份已在别处建档（例如另一个标签页）：直接登录，新生成的密码由选服页展示一次
-            if (result.password) {
-                req.accountSession.stashPassword(result.account.handle, result.password, { showOnSelectServer: true });
+            req.accountSession.clearOAuthState();
+            if (result.outcome === EntryOutcome.SIGNED_IN) {
+                // 第三方身份已在别处建档（例如另一个标签页）：直接登录
+                switchToEnteredAccount(req.accountSession, result);
+                return res.json({
+                    success: false,
+                    isAlreadyRegistered: true,
+                    handle: result.account.handle,
+                    loginUrl: '/select-server',
+                    message: '该账号已完成注册，正在为您直接登录',
+                });
             }
-            return res.json({
-                success: false,
-                isAlreadyRegistered: true,
+
+            // 刚建档：生成的密码只在这次响应里返回
+            req.accountSession.switchAccount(result.account.handle);
+            req.accountSession.stashPassword(result.account.handle, result.password);
+            res.json({
+                success: true,
                 handle: result.account.handle,
+                generatedPassword: result.password,
+                // 此时账号还是待选服，先进入本系统的选服页，选好服务器后再在那台服务器上开号
                 loginUrl: '/select-server',
-                message: '该账号已完成注册，正在为您直接登录',
+                redirectUrl: '/select-server',
+            });
+        } catch (error) {
+            console.error('补交凭证建档失败:', error);
+            res.status(500).json({
+                success: false,
+                message: error.message || '创建用户失败，请稍后再试',
             });
         }
-
-        // 刚建档：生成的密码只在这次响应里返回
-        req.accountSession.stashPassword(result.account.handle, result.password);
-        res.json({
-            success: true,
-            handle: result.account.handle,
-            generatedPassword: result.password,
-            // 此时账号还是待选服，先进入本系统的选服页，选好服务器后再在那台服务器上开号
-            loginUrl: '/select-server',
-            redirectUrl: '/select-server',
-        });
     });
 
     // 获取可用的 OAuth 提供商
@@ -1186,7 +1201,7 @@ export function createApp({
                             dataStore.updateUser(handle, {
                                 name: remote.name || existing.name,
                                 serverId: existing.serverId ?? server.id,
-                                registrationStatus: existing.registrationStatus || 'active',
+                                registrationStatus: existing.registrationStatus || AccountStatus.PROVISIONED,
                                 syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? existing.remoteCreatedAt,
                             });
@@ -1196,7 +1211,7 @@ export function createApp({
                                 handle,
                                 name: remote.name || handle,
                                 registrationMethod: 'synced',
-                                registrationStatus: 'active',
+                                registrationStatus: AccountStatus.PROVISIONED,
                                 serverId: server.id,
                                 syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? null,

@@ -1,69 +1,20 @@
-import { describe, test, beforeEach, afterEach, mock } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
-import { createRegistration, EntryOutcome, FailureReason } from '../src/registration.js';
-import { DataStore } from '../src/dataStore.js';
-import { InviteCodeService } from '../src/inviteCodeService.js';
-import { loadConfig } from '../src/config.js';
+import { EntryOutcome, FailureReason } from '../src/registration.js';
 import { verifyPassword } from '../src/passwords.js';
-import { createFakeClock, createFakeEmailService, createFakeSillyTavern } from './helpers/fakes.js';
 import { writeLegacyUsers } from './helpers/harness.js';
+import {
+    createInviteCode,
+    EMAIL_ONLY,
+    INVITE_ONLY,
+    IP,
+    OTHER_IP,
+    usedCountOf,
+    useRegistrationModule,
+} from './helpers/registrationModule.js';
 
-const IP = '203.0.113.5';
-const OTHER_IP = '203.0.113.6';
-
-let dataDir;
-let auditLines;
-
-beforeEach(() => {
-    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-registration-oauth-'));
-    // 审计日志直接写控制台：收集起来供断言，同时不让中文日志混进 node --test 的 stdout 结果通道
-    auditLines = [];
-    mock.method(console, 'info', (line) => auditLines.push(line));
-});
-
-afterEach(() => {
-    mock.restoreAll();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-});
-
-/**
- * 用临时目录里的数据存储和现有的 fake 组装一个注册 module。
- * env：额外的配置项（例如 REQUIRE_INVITE_CODE）。
- */
-function setup({ env = {}, servers = [{}] } = {}) {
-    const config = loadConfig({
-        ADMIN_PANEL_PASSWORD: 'test-admin-password',
-        SESSION_SECRET: 'test-session-secret',
-        DATA_DIR: dataDir,
-        ...env,
-    });
-    const clock = createFakeClock();
-    const dataStore = new DataStore(dataDir, clock);
-    const inviteCodeService = new InviteCodeService(dataStore);
-    const emailService = createFakeEmailService();
-    for (const server of servers) {
-        dataStore.addServer({
-            name: 'Test Server',
-            url: 'http://sillytavern.test:8000',
-            admin_username: 'st-admin',
-            admin_password: 'st-admin-password',
-            ...server,
-        });
-    }
-    const registration = createRegistration({
-        dataStore,
-        inviteCodeService,
-        emailService,
-        createSillyTavernClient: createFakeSillyTavern().factory,
-        clock,
-        config,
-    });
-    return { registration, dataStore, inviteCodeService, emailService, clock };
-}
+const { setup, auditLines } = useRegistrationModule();
 
 function identity(overrides = {}) {
     return { provider: 'github', oauthId: '42', username: 'octo', displayName: 'Octo', ...overrides };
@@ -155,9 +106,6 @@ test('第三方身份进入：已有账号时不检查闸门，没有开放的�
     assert.equal(result.outcome, EntryOutcome.SIGNED_IN);
 });
 
-const INVITE_ONLY = { REQUIRE_INVITE_CODE: 'true' };
-const EMAIL_ONLY = { REQUIRE_EMAIL_VERIFICATION: 'true' };
-
 test('第三方身份进入：系统要求注册凭证时不建档，返回要暂存的补交凭证数据', () => {
     for (const env of [INVITE_ONLY, EMAIL_ONLY]) {
         const { registration, dataStore } = setup({ env });
@@ -211,7 +159,7 @@ test('第三方身份建档：同一个用户名被多个第三方身份使用�
     assert.deepEqual(handles, ['frank', 'frank-2', 'frank-3']);
 });
 
-test('第三方身份按提供商 + 提供商用户 ID 认人：不同提供商下同一个 ID 是不同的账号', () => {
+test('第三方身份由提供商 + 提供商用户 ID 组成：不同提供商下同一个 ID 是不同的第三方身份，对应不同的账号', () => {
     const { registration } = setup();
 
     const discord = registration.enterWithThirdPartyIdentity(identity({ provider: 'discord', oauthId: '4004', username: 'dave' }), IP);
@@ -238,7 +186,7 @@ test('第三方身份建档：用户名由第三方用户名规范化而来；�
 describe('旧数据：没有提供商用户 ID 的第三方登录账号', () => {
     function setupWithLegacyUsers() {
         const context = setup();
-        writeLegacyUsers(dataDir, [
+        writeLegacyUsers(context.dataDir, [
             { handle: 'henry', registrationMethod: 'oauth:discord', password: 'x' },
             { handle: 'ivy', registrationMethod: 'oauth:github', password: 'x' },
             { handle: 'jack', registrationMethod: 'oauth:discord', oauthProvider: 'discord', oauthId: '9009', password: 'x' },
@@ -303,15 +251,6 @@ function submissionFor(registration, thirdParty = identity(), ip = IP) {
     const entered = registration.enterWithThirdPartyIdentity(thirdParty, ip);
     assert.equal(entered.outcome, EntryOutcome.NEEDS_CREDENTIALS);
     return entered.submission;
-}
-
-function createInviteCode(inviteCodeService, options = {}) {
-    const [{ code }] = inviteCodeService.createInviteCodes({ count: 1, maxUses: 1, ...options });
-    return code;
-}
-
-function usedCountOf(dataStore, code) {
-    return dataStore.getInviteCodes().find(c => c.code === code).usedCount;
 }
 
 test('补交凭证建档：用有效邀请码建档，账号待选服并记下第三方身份，邀请码已用次数加 1，返回生成的密码', () => {

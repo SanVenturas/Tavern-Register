@@ -4,10 +4,11 @@
  * 用词见 GLOSSARY.md。
  */
 
-const ACCOUNT = 'accountHandle';
-const PASSWORD = 'stashedPassword';
-const HANDSHAKE = 'oauthHandshake';
-const CREDENTIALS_SUBMISSION = 'credentialsSubmission';
+/** session 上的键名 */
+const ACCOUNT_KEY = 'accountHandle';
+const PASSWORD_KEY = 'stashedPassword';
+const HANDSHAKE_KEY = 'oauthHandshake';
+const CREDENTIALS_SUBMISSION_KEY = 'credentialsSubmission';
 
 /**
  * @param {object} session express-session 的 req.session（测试里可以是普通对象）
@@ -16,12 +17,12 @@ export function createAccountSession(session) {
     return {
         /** 当前账号的用户名；没有时返回 null。账号是待选服还是已开通，看账号记录本身 */
         currentAccount() {
-            return session[ACCOUNT] ?? null;
+            return session[ACCOUNT_KEY] ?? null;
         },
 
         /** 把会话切换到这个账号（登录、建档、第三方身份进入都走这里） */
         switchAccount(handle) {
-            session[ACCOUNT] = handle;
+            session[ACCOUNT_KEY] = handle;
         },
 
         /**
@@ -31,7 +32,7 @@ export function createAccountSession(session) {
          * 由选服页第一次查询用户状态时展示一次。
          */
         stashPassword(handle, password, { showOnSelectServer = false } = {}) {
-            session[PASSWORD] = { handle, password, showOnSelectServer };
+            session[PASSWORD_KEY] = { handle, password, showOnSelectServer };
         },
 
         /** 取出暂存给当前账号的明文密码；没有、或者属于别的账号时返回 null */
@@ -51,12 +52,12 @@ export function createAccountSession(session) {
 
         /** 清除暂存的明文密码（选服成功后不再需要） */
         clearStashedPassword() {
-            delete session[PASSWORD];
+            delete session[PASSWORD_KEY];
         },
 
         /** 开始第三方登录握手：记下 state、提供商，以及回调时要用的基础地址 */
         startOAuthHandshake({ state, provider, baseUrl }) {
-            session[HANDSHAKE] = { state, provider, baseUrl };
+            session[HANDSHAKE_KEY] = { state, provider, baseUrl };
         },
 
         /**
@@ -64,8 +65,8 @@ export function createAccountSession(session) {
          * 无论成败握手都作废，一个 state 只能用一次。
          */
         consumeOAuthHandshake(state) {
-            const handshake = session[HANDSHAKE];
-            delete session[HANDSHAKE];
+            const handshake = session[HANDSHAKE_KEY];
+            delete session[HANDSHAKE_KEY];
             if (!handshake?.state || handshake.state !== state) {
                 return null;
             }
@@ -77,17 +78,17 @@ export function createAccountSession(session) {
          * @param {{ username: string, displayName: string, provider: string, oauthId: string, ip: string }} data
          */
         stashCredentialsSubmission(data) {
-            session[CREDENTIALS_SUBMISSION] = data;
+            session[CREDENTIALS_SUBMISSION_KEY] = data;
         },
 
         /**
          * 取出暂存的补交凭证数据，没有时返回 null。取出不会清掉它，用户可以改了凭证再提交。
-         * 升级前暂存的数据没有提供商用户 ID，无法认人，视为已失效并丢掉。
+         * 升级前暂存的数据没有提供商用户 ID，凑不成第三方身份，视为已失效并丢掉。
          */
         credentialsSubmission() {
-            const data = session[CREDENTIALS_SUBMISSION];
+            const data = session[CREDENTIALS_SUBMISSION_KEY];
             if (data && !data.oauthId) {
-                delete session[CREDENTIALS_SUBMISSION];
+                delete session[CREDENTIALS_SUBMISSION_KEY];
                 return null;
             }
             return data ?? null;
@@ -95,14 +96,14 @@ export function createAccountSession(session) {
 
         /** 清理第三方登录的全部临时状态：握手和补交凭证数据 */
         clearOAuthState() {
-            delete session[HANDSHAKE];
-            delete session[CREDENTIALS_SUBMISSION];
+            delete session[HANDSHAKE_KEY];
+            delete session[CREDENTIALS_SUBMISSION_KEY];
         },
     };
 
     function ownStash() {
-        const stash = session[PASSWORD];
-        const current = session[ACCOUNT];
+        const stash = session[PASSWORD_KEY];
+        const current = session[ACCOUNT_KEY];
         return stash && current && stash.handle === current ? stash : null;
     }
 }
