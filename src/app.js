@@ -23,7 +23,7 @@ import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
 import { createAccountSession } from './accountSession.js';
-import { createRegistration, FailureReason } from './registration.js';
+import { createRegistration, EntryOutcome, FailureReason } from './registration.js';
 import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -39,6 +39,13 @@ const REGISTRATION_FAILURE_STATUS = {
     [FailureReason.EMAIL_TAKEN]: 409,
     [FailureReason.WRONG_EMAIL_CODE]: 400,
     [FailureReason.INVITE_CODE_CONSUME_FAILED]: 400,
+};
+
+/** OAuth 回调建档失败时的 HTML 错误页：标题和返回链接按 reason 选，正文是失败提示 */
+const OAUTH_CALLBACK_FAILURE_PAGE = {
+    [FailureReason.NO_OPEN_SERVER]: { title: '暂无可用服务器', heading: '暂无可用服务器', backUrl: '/', backText: '返回首页' },
+    [FailureReason.IP_LIMIT_REACHED]: { title: '注册限制', heading: '注册受限', backUrl: '/login', backText: '返回登录' },
+    default: { title: '注册失败', heading: '注册失败', backUrl: '/', backText: '返回首页' },
 };
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,6 +87,16 @@ function resolveStorageLimitBytes(value, unit) {
     const normalizedUnit = String(unit ?? 'mb').toLowerCase();
     const multiplier = normalizedUnit === 'gb' ? 1024 ** 3 : 1024 ** 2;
     return Math.round(numeric * multiplier);
+}
+
+/** 把文本转义后放进 HTML */
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function appendLog(message) {
@@ -153,6 +170,21 @@ export function createApp({
             success: false,
             message: failure.message,
         });
+    }
+
+    /** OAuth 回调里注册 module 的业务失败映射成 HTML 错误页，状态码同样按 reason 查表 */
+    function sendOAuthCallbackFailure(res, failure) {
+        const page = OAUTH_CALLBACK_FAILURE_PAGE[failure.reason] ?? OAUTH_CALLBACK_FAILURE_PAGE.default;
+        res.status(REGISTRATION_FAILURE_STATUS[failure.reason] ?? 500).send(`
+                    <html>
+                        <head><title>${page.title}</title></head>
+                        <body style="font-family: sans-serif; text-align: center; padding: 50px;">
+                            <h1>⚠️ ${page.heading}</h1>
+                            <p>${escapeHtml(failure.message)}。</p>
+                            <a href="${page.backUrl}" style="color: #667eea;">${page.backText}</a>
+                        </body>
+                    </html>
+                `);
     }
 
     const adminLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
@@ -975,99 +1007,30 @@ export function createApp({
             // 获取用户信息
             const userInfo = await oauthService.getUserInfo(provider, accessToken);
 
-            // 按"提供商 + 提供商用户 ID"认人，不按用户名；新用户的用户名被占用时追加后缀
-            const oauthId = String(userInfo.id);
-            const identity = findOrLinkOAuthUser(dataStore, { provider, oauthId, username: userInfo.username });
-            const handle = identity.newHandle;
-            const displayName = userInfo.displayName || userInfo.username || `用户_${userInfo.id.slice(0, 8)}`;
-
-            // 获取客户端 IP（用于 IP 限制检查）
-            const clientIp = getClientIp(req);
-
-            // 无论当前是否需要邀请码，都先检查本地是否已有绑定该第三方账号的用户
-            const existingUser = identity.user;
-            if (existingUser) {
-                // 已注册用户：直接登录（走本地 session），不再重复注册或再次填写邀请码
-                req.accountSession.switchAccount(existingUser.handle);
-
-                if (existingUser.registrationStatus !== 'active') {
-                    regeneratePendingPassword(req, existingUser);
-                }
-
-                return res.redirect('/select-server');
+            const entered = registration.enterWithThirdPartyIdentity({
+                provider,
+                oauthId: userInfo.id,
+                username: userInfo.username,
+                displayName: userInfo.displayName,
+            }, getClientIp(req));
+            if (!entered.ok) {
+                return sendOAuthCallbackFailure(res, entered);
             }
-
-            // 检查是否有可用服务器
-            if (registration.gates.checkOpenServer()) {
-                return res.status(503).send(`
-                    <html>
-                        <head><title>暂无可用服务器</title></head>
-                        <body style="font-family: sans-serif; text-align: center; padding: 50px;">
-                            <h1>⚠️ 暂无可用服务器</h1>
-                            <p>暂无可用服务器，请稍后再试。</p>
-                            <a href="/" style="color: #667eea;">返回首页</a>
-                        </body>
-                    </html>
-                `);
-            }
-
-            // IP 注册限制检查（新用户才检查）
-            const ipQuota = registration.gates.checkIpQuota(clientIp);
-            if (ipQuota) {
-                return res.status(403).send(`
-                    <html>
-                        <head><title>注册限制</title></head>
-                        <body style="font-family: sans-serif; text-align: center; padding: 50px;">
-                            <h1>⚠️ 注册受限</h1>
-                            <p>${ipQuota.message}。</p>
-                            <a href="/login" style="color: #667eea;">返回登录</a>
-                        </body>
-                    </html>
-                `);
-            }
-
-            // 如果启用了邀请码或邮箱验证，跳转到验证页面（首次注册才会到这里）
-            if (config.requireInviteCode || config.requireEmailVerification) {
-                // 暂存补交凭证需要的第三方身份数据
-                req.accountSession.stashCredentialsSubmission({
-                    username: userInfo.username,
-                    displayName,
-                    provider,
-                    oauthId,
-                    ip: clientIp,
-                });
-
-                // 跳转到验证页面（邀请码 + 邮箱验证）
+            if (entered.outcome === EntryOutcome.NEEDS_CREDENTIALS) {
+                req.accountSession.stashCredentialsSubmission(entered.submission);
                 return res.redirect('/oauth/invite');
             }
-
-            // 创建新用户 (本地)，由系统生成随机密码。回调是重定向，密码由选服页展示一次
-            const { account: newUser } = startPendingRegistration(req, {
-                handle,
-                name: displayName,
-                ip: clientIp,
-                email: null, // OAuth 流程不强制要求邮箱
-                inviteCode: null,
-                ...oauthFields(provider, oauthId),
-            }, generatePassword(), { showOnSelectServer: true });
-
-            const timestamp = new Date().toISOString();
-            console.info(`[OAuth注册审计] 时间 ${timestamp}，IP ${clientIp}，提供商 ${provider}，用户名 ${newUser.handle}`);
-
-            // 跳转到选服页面
+            // 已有账号直接登录，或刚建档。回调是重定向，新生成的密码由选服页展示一次
+            req.accountSession.switchAccount(entered.account.handle);
+            if (entered.password) {
+                req.accountSession.stashPassword(entered.account.handle, entered.password, { showOnSelectServer: true });
+            }
             res.redirect('/select-server');
 
         } catch (error) {
             console.error(`OAuth 回调处理失败 (${provider}):`, error);
 
-            const errorMessage = error.message || '注册失败，请稍后再试';
-            const safeErrorMessage = String(errorMessage)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-            res.status(500).send(`注册失败: ${safeErrorMessage}`);
+            res.status(500).send(`注册失败: ${escapeHtml(error.message || '注册失败，请稍后再试')}`);
         }
     });
 

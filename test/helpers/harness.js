@@ -248,7 +248,8 @@ export function seedLegacyUsers(testApp, users) {
     writeLegacyUsers(testApp.dataDir, users);
 }
 
-function writeLegacyUsers(dataDir, users) {
+/** 把旧版本格式的用户记录直接写进某个数据目录（模块测试用，不需要启动应用） */
+export function writeLegacyUsers(dataDir, users) {
     const records = users.map((user, index) => ({
         id: index + 1,
         name: user.handle,

@@ -9,7 +9,7 @@
 
 import { normalizeHandle } from './sillyTavernClient.js';
 import { generatePassword, hashPassword } from './passwords.js';
-import { oauthProviderOf } from './oauthIdentity.js';
+import { findOrLinkOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
 
 /** 业务失败的原因（固定枚举）。路由按它映射状态码，不再匹配报错文案 */
 export const FailureReason = Object.freeze({
@@ -24,6 +24,19 @@ export const FailureReason = Object.freeze({
     WRONG_EMAIL_CODE: 'wrong_email_code',
     INVITE_CODE_CONSUME_FAILED: 'invite_code_consume_failed',
 });
+
+/** 第三方身份进入、补交凭证建档成功时的结果种类 */
+export const EntryOutcome = Object.freeze({
+    /** 第三方身份已有账号，直接登录 */
+    SIGNED_IN: 'signed_in',
+    /** 系统要求注册凭证，需要先补交凭证 */
+    NEEDS_CREDENTIALS: 'needs_credentials',
+    /** 刚建档 */
+    REGISTERED: 'registered',
+});
+
+/** 系统不要求注册凭证时，第三方身份直接建档用的空凭证 */
+const NO_CREDENTIALS = Object.freeze({ inviteCode: null, email: null, emailCode: null });
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -181,6 +194,42 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         return { ok: true, account };
     }
 
+    /**
+     * 第三方身份已有账号：直接登录。账号还是待选服时，旧会话里暂存的明文密码已经丢了，
+     * 重新生成一个并更新本地哈希，由调用方暂存并在选服页展示一次。
+     */
+    function signIn(account) {
+        if (account.registrationStatus === 'active') {
+            return { ok: true, outcome: EntryOutcome.SIGNED_IN, account };
+        }
+        const password = generatePassword();
+        const updated = dataStore.updateUser(account.handle, { password: hashPassword(password) });
+        return { ok: true, outcome: EntryOutcome.SIGNED_IN, account: updated, password };
+    }
+
+    /**
+     * 闸门 6：给第三方身份建档，由系统生成密码。闸门 1–5 由调用方先跑完。
+     * @param {{ provider: string, oauthId: string, name: string, ip: string, handle: string }} thirdParty
+     * @param {{ inviteCode: string | null, email: string | null }} credentials
+     */
+    function registerThirdPartyIdentity({ provider, oauthId, name, ip, handle }, credentials) {
+        const password = generatePassword();
+        const created = createAccount({
+            handle,
+            name,
+            ip,
+            email: credentials.email,
+            inviteCode: credentials.inviteCode,
+            ...oauthFields(provider, oauthId),
+        }, password);
+        if (!created.ok) {
+            return created;
+        }
+        const { account } = created;
+        console.info(`[OAuth注册审计] 时间 ${new Date(clock.now()).toISOString()}，IP ${ip}，提供商 ${provider}，用户名 ${account.handle}，邮箱 ${account.email || '无'}，邀请码 ${account.inviteCode || '无'}`);
+        return { ok: true, outcome: EntryOutcome.REGISTERED, account, password };
+    }
+
     /** 整理手动建档的全部输入 */
     function normalizeManualInput(fields) {
         const raw = { handle: text(fields.handle), name: text(fields.name), password: text(fields.password) };
@@ -240,6 +289,46 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             const { account } = created;
             console.info(`[注册审计] 时间 ${new Date(clock.now()).toISOString()}，IP ${ip}，用户名 ${account.handle}，邮箱 ${account.email || '无'}，本地创建成功，等待选服`);
             return { ok: true, account, password, passwordGenerated };
+        },
+
+        /**
+         * 第三方身份进入：按第三方身份（提供商 + 提供商用户 ID）找账号，不按用户名。
+         * @param {{ provider: string, oauthId: string | number, username?: string, displayName?: string }} thirdParty
+         *   第三方身份，以及第三方那边的用户名和显示名
+         * @param {string} ip 客户端 IP
+         * @returns {{ ok: true, outcome: 'signed_in', account: object, password?: string }
+         *   | { ok: true, outcome: 'needs_credentials', submission: object }
+         *   | { ok: true, outcome: 'registered', account: object, password: string }
+         *   | { ok: false, reason: string, message: string }}
+         *   - signed_in：已有账号，直接登录；账号还是待选服时带上新生成的 password。
+         *   - needs_credentials：系统要求注册凭证，submission 是要暂存的补交凭证数据。
+         *   - registered：刚建档，password 是系统生成的密码。
+         *   带 password 时由调用方暂存，并在选服页展示一次（这个入口没有别的途径把密码交给用户）。
+         */
+        enterWithThirdPartyIdentity({ provider, oauthId, username, displayName }, ip) {
+            const id = String(oauthId);
+            const found = findOrLinkOAuthUser(dataStore, { provider, oauthId: id, username });
+            if (found.user) {
+                return signIn(found.user);
+            }
+            const name = displayName || username || `用户_${id.slice(0, 8)}`;
+            if (config.requireInviteCode || config.requireEmailVerification) {
+                // 先查闸门 1–2，免得用户填完注册凭证才发现注册不了；补交时会重新检查全部闸门
+                const blocked = checkOpenServer() ?? checkIpQuota(ip);
+                if (blocked) {
+                    return blocked;
+                }
+                return {
+                    ok: true,
+                    outcome: EntryOutcome.NEEDS_CREDENTIALS,
+                    submission: { provider, oauthId: id, username, displayName: name, ip },
+                };
+            }
+            const blocked = checkGates({ ip, credentials: NO_CREDENTIALS });
+            if (blocked) {
+                return blocked;
+            }
+            return registerThirdPartyIdentity({ provider, oauthId: id, name, ip, handle: found.newHandle }, NO_CREDENTIALS);
         },
 
         /**
