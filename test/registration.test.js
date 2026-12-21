@@ -35,6 +35,32 @@ test('手动注册后，同一会话能打开选服页', async () => {
     assert.match(page.headers.get('content-type'), /text\/html/);
 });
 
+test('刚建档的账号访问首页或登录页时，直接进入选服页', async () => {
+    await addServer(app);
+    const user = app.newSession();
+    const register = await user.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+    assert.equal(register.status, 201);
+
+    const home = await user.get('/');
+    assert.equal(home.status, 302);
+    assert.equal(home.headers.get('location'), '/select-server');
+
+    const login = await user.get('/login');
+    assert.equal(login.status, 302);
+    assert.equal(login.headers.get('location'), '/select-server');
+});
+
+test('没有当前账号时，首页送回登录页，登录页正常显示', async () => {
+    const visitor = app.newSession();
+
+    const home = await visitor.get('/');
+    assert.equal(home.status, 302);
+    assert.equal(home.headers.get('location'), '/login');
+
+    const login = await visitor.get('/login');
+    assert.equal(login.status, 200);
+});
+
 test('绑定服务器后，账号建到 SillyTavern 上并返回登录地址', async () => {
     const server = await addServer(app, { url: 'http://st-one.test:8000' });
     const user = app.newSession();
