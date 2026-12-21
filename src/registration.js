@@ -275,6 +275,10 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
 
         /**
          * 选服：在目标服务器上给待选服账号开号，成功后账号记下服务器并变为已开通。
+         * 开号失败时账号保持待选服、本地哈希不变，调用方应保留暂存密码，让用户换一台服务器重试。
+         *
+         * 和建档不同，这是异步操作：要等 SillyTavern 回应。同一账号并发选服（连点两次、两个标签页）
+         * 可能在两台服务器上各开一个号，目前没有防护。
          * @param {object} args
          * @param {object} args.account 当前账号的记录
          * @param {number | string} args.serverId 目标服务器 id
