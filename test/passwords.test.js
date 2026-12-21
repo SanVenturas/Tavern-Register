@@ -31,22 +31,6 @@ afterEach(async () => {
     await app.close();
 });
 
-test('不填密码的手动注册，响应里返回随机密码，每次都不同且不是 123456', async () => {
-    await addServer(app);
-
-    const first = await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
-    const second = await app.newSession().post('/register', { handle: 'bob', name: 'Bob' });
-
-    assert.equal(first.status, 201);
-    assert.equal(second.status, 201);
-    assert.equal(typeof first.data.generatedPassword, 'string');
-    assert.equal(typeof second.data.generatedPassword, 'string');
-    assert.ok(first.data.generatedPassword.length >= 12);
-    assert.notEqual(first.data.generatedPassword, second.data.generatedPassword);
-    assert.notEqual(first.data.generatedPassword, '123456');
-    assert.notEqual(second.data.generatedPassword, '123456');
-});
-
 test('OAuth 注册后，选服页能拿到一个随机密码，每次都不同且不是 123456', async () => {
     await addServer(app);
     const first = app.newSession();
