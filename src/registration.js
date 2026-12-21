@@ -17,7 +17,7 @@ export const FailureReason = Object.freeze({
     INVALID_INPUT: 'invalid_input',
     NO_OPEN_SERVER: 'no_open_server',
     IP_LIMIT_REACHED: 'ip_limit_reached',
-    /** 附带 existingAccount: { registrationMethod, registeredAt } */
+    /** message 里写明原账号的注册方式和注册时间 */
     HANDLE_TAKEN: 'handle_taken',
     INVALID_INVITE_CODE: 'invalid_invite_code',
     INVALID_EMAIL: 'invalid_email',
@@ -92,11 +92,11 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
     function normalizeCredentials(fields) {
         const submitted = {};
         if (config.requireInviteCode) {
-            submitted.inviteCode = text(fields.inviteCode);
+            submitted.inviteCode = trimmedOrEmpty(fields.inviteCode);
         }
         if (config.requireEmailVerification) {
-            submitted.email = text(fields.email);
-            submitted.emailCode = text(fields.emailCode);
+            submitted.email = trimmedOrEmpty(fields.email);
+            submitted.emailCode = trimmedOrEmpty(fields.emailCode);
         }
         const tooLong = firstTooLong(submitted);
         if (tooLong) {
@@ -138,7 +138,6 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         return failure(
             FailureReason.HANDLE_TAKEN,
             `该用户名已被注册（注册方式：${registrationMethodText(existing)}，注册时间：${registeredAt}）`,
-            { existingAccount: { registrationMethod: existing.registrationMethod, registeredAt: existing.registeredAt } },
         );
     }
 
@@ -248,7 +247,11 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
 
     /** 整理手动建档的全部输入 */
     function normalizeManualInput(fields) {
-        const raw = { handle: text(fields.handle), name: text(fields.name), password: text(fields.password) };
+        const raw = {
+            handle: trimmedOrEmpty(fields.handle),
+            name: trimmedOrEmpty(fields.name),
+            password: trimmedOrEmpty(fields.password),
+        };
         if (!raw.handle) {
             return failure(FailureReason.INVALID_INPUT, '用户标识不能为空');
         }
@@ -282,7 +285,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         if (isOAuthUser(account)) {
             return failure(FailureReason.NEEDS_OAUTH, '会话已过期，请重新通过第三方登录完成注册');
         }
-        const value = text(newPassword);
+        const value = trimmedOrEmpty(newPassword);
         if (!value) {
             return failure(FailureReason.NEEDS_PASSWORD, '会话已过期，请重新设置密码后再选择服务器');
         }
@@ -456,8 +459,8 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
 }
 
 /** 业务失败的结果 */
-function failure(reason, message, details = {}) {
-    return { ok: false, reason, message, ...details };
+function failure(reason, message) {
+    return { ok: false, reason, message };
 }
 
 /** 用户名被占用时，提示里展示的原账号注册方式 */
@@ -479,7 +482,7 @@ function firstTooLong(values) {
     return null;
 }
 
-/** 请求里的字段：不是字符串时当作空，去掉首尾空格 */
-function text(value) {
+/** 请求里的字段去掉首尾空格；不是字符串时当作空字符串 */
+function trimmedOrEmpty(value) {
     return typeof value === 'string' ? value.trim() : '';
 }

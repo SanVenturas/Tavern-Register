@@ -160,10 +160,6 @@ test('用户名已被占用时返回用户名已占用，带上原账号的注�
 
     assert.equal(result.ok, false);
     assert.equal(result.reason, FailureReason.HANDLE_TAKEN);
-    assert.deepEqual(result.existingAccount, {
-        registrationMethod: 'manual',
-        registeredAt: '2026-01-01T00:00:00.000Z',
-    });
     const registeredAtText = new Date('2026-01-01T00:00:00.000Z').toLocaleString('zh-CN');
     assert.equal(result.message, `该用户名已被注册（注册方式：手动注册，注册时间：${registeredAtText}）`);
 });
