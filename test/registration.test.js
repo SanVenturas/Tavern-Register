@@ -256,3 +256,17 @@ test('选服时出现意外错误（例如数据文件写不进去）返回 500 
     assert.equal(res.status, 500);
     assert.deepEqual(res.data, { success: false, message: '注册失败: 磁盘已满' });
 });
+
+test('建档的审计日志时间戳取自应用注入的时钟', async () => {
+    await addServer(app);
+    app.clock.advance(3 * 24 * 60 * 60 * 1000);
+    const auditLines = [];
+    mock.method(console, 'info', (line) => auditLines.push(line));
+
+    await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
+
+    const audit = auditLines.filter(line => line.startsWith('[注册审计]'));
+    assert.equal(audit.length, 1);
+    assert.match(audit[0], /时间 2026-01-04T00:00:00\.000Z，/);
+    assert.match(audit[0], /用户名 alice/);
+});

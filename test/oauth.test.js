@@ -190,3 +190,42 @@ test('补交凭证时出现意外错误（例如数据文件写不进去）返�
     assert.equal(res.status, 500);
     assert.deepEqual(res.data, { success: false, message: '磁盘已满' });
 });
+
+test('补交凭证时同时没有开放的服务器、IP 名额也已用完，先报没有开放的服务器（503）', async () => {
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true', ENABLE_IP_LIMIT: 'true' } });
+    const server = await addServer(app);
+    // 本机回环地址不受 IP 限制，换一个访客地址
+    const visitor = { clientAddress: '127.0.0.2' };
+    const { session, callback } = await oauthLogin(app, 'github', OCTO, app.newSession(visitor));
+    assert.equal(callback.headers.get('location'), '/oauth/invite');
+    await app.email.sendVerificationCode('alice@example.test');
+    const alice = await app.newSession(visitor).post('/register', {
+        handle: 'alice',
+        name: 'Alice',
+        email: 'alice@example.test',
+        emailCode: app.email.lastCodeFor('alice@example.test'),
+    });
+    assert.equal(alice.status, 201);
+    const admin = await loginAsAdmin(app);
+    assert.equal((await admin.put(`/api/admin/servers/${server.id}`, { registrationPaused: true })).status, 200);
+
+    const res = await submitEmail(session);
+
+    assert.equal(res.status, 503);
+    assert.deepEqual(res.data, { success: false, message: '暂无可用服务器，请稍后再试' });
+});
+
+test('OAuth 建档的审计日志时间戳取自应用注入的时钟', async () => {
+    app = await startTestApp();
+    await addServer(app);
+    app.clock.advance(3 * 24 * 60 * 60 * 1000);
+    const auditLines = [];
+    mock.method(console, 'info', (line) => auditLines.push(line));
+
+    await oauthLogin(app, 'github', OCTO);
+
+    const audit = auditLines.filter(line => line.startsWith('[OAuth注册审计]'));
+    assert.equal(audit.length, 1);
+    assert.match(audit[0], /时间 2026-01-04T00:00:00\.000Z，/);
+    assert.match(audit[0], /提供商 github，用户名 octo/);
+});
