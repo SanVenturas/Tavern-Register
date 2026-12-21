@@ -9,7 +9,7 @@
 
 import { normalizeHandle } from './sillyTavernClient.js';
 import { generatePassword, hashPassword } from './passwords.js';
-import { isOAuthUser, oauthProviderOf } from './oauthIdentity.js';
+import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
 
 /** 业务失败的原因（固定枚举）。路由按它映射状态码，不再匹配报错文案 */
 export const FailureReason = Object.freeze({
@@ -23,6 +23,9 @@ export const FailureReason = Object.freeze({
     EMAIL_TAKEN: 'email_taken',
     WRONG_EMAIL_CODE: 'wrong_email_code',
     INVITE_CODE_CONSUME_FAILED: 'invite_code_consume_failed',
+    // ---- 第三方身份 ----
+    /** 会话里暂存的补交凭证数据没有了（过期或升级前的旧数据） */
+    CREDENTIALS_SUBMISSION_EXPIRED: 'credentials_submission_expired',
     // ---- 选服 ----
     ALREADY_ACTIVE: 'already_active',
     /** 服务器不存在或已停用 */
@@ -35,6 +38,19 @@ export const FailureReason = Object.freeze({
     /** SillyTavern 开号失败；message 里附带 SillyTavern 给的原因 */
     SERVER_REGISTER_FAILED: 'server_register_failed',
 });
+
+/** 第三方身份进入、补交凭证建档成功时的结果种类 */
+export const EntryOutcome = Object.freeze({
+    /** 第三方身份已有账号，直接登录 */
+    SIGNED_IN: 'signed_in',
+    /** 系统要求注册凭证，需要先补交凭证 */
+    NEEDS_CREDENTIALS: 'needs_credentials',
+    /** 刚建档 */
+    REGISTERED: 'registered',
+});
+
+/** 系统不要求注册凭证时，第三方身份直接建档用的空凭证 */
+const NO_CREDENTIALS = Object.freeze({ inviteCode: null, email: null, emailCode: null });
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -192,6 +208,42 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         return { ok: true, account };
     }
 
+    /**
+     * 第三方身份已有账号：直接登录。账号还是待选服时，旧会话里暂存的明文密码已经丢了，
+     * 重新生成一个并更新本地哈希，由调用方暂存并在选服页展示一次。
+     */
+    function signIn(account) {
+        if (account.registrationStatus === 'active') {
+            return { ok: true, outcome: EntryOutcome.SIGNED_IN, account };
+        }
+        const password = generatePassword();
+        const updated = dataStore.updateUser(account.handle, { password: hashPassword(password) });
+        return { ok: true, outcome: EntryOutcome.SIGNED_IN, account: updated, password };
+    }
+
+    /**
+     * 闸门 6：给第三方身份建档，由系统生成密码。闸门 1–5 由调用方先跑完。
+     * @param {{ provider: string, oauthId: string, name: string, ip: string, handle: string }} thirdParty
+     * @param {{ inviteCode: string | null, email: string | null }} credentials
+     */
+    function registerThirdPartyIdentity({ provider, oauthId, name, ip, handle }, credentials) {
+        const password = generatePassword();
+        const created = createAccount({
+            handle,
+            name,
+            ip,
+            email: credentials.email,
+            inviteCode: credentials.inviteCode,
+            ...oauthFields(provider, oauthId),
+        }, password);
+        if (!created.ok) {
+            return created;
+        }
+        const { account } = created;
+        console.info(`[OAuth注册审计] 时间 ${new Date(clock.now()).toISOString()}，IP ${ip}，提供商 ${provider}，用户名 ${account.handle}，邮箱 ${account.email || '无'}，邀请码 ${account.inviteCode || '无'}`);
+        return { ok: true, outcome: EntryOutcome.REGISTERED, account, password };
+    }
+
     /** 整理手动建档的全部输入 */
     function normalizeManualInput(fields) {
         const raw = { handle: text(fields.handle), name: text(fields.name), password: text(fields.password) };
@@ -274,6 +326,79 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         },
 
         /**
+         * 第三方身份进入：按第三方身份（提供商 + 提供商用户 ID）找账号，不按用户名。
+         * @param {{ provider: string, oauthId: string | number, username?: string, displayName?: string }} thirdParty
+         *   第三方身份，以及第三方那边的用户名和显示名
+         * @param {string} ip 客户端 IP
+         * @returns {{ ok: true, outcome: 'signed_in', account: object, password?: string }
+         *   | { ok: true, outcome: 'needs_credentials', submission: object }
+         *   | { ok: true, outcome: 'registered', account: object, password: string }
+         *   | { ok: false, reason: string, message: string }}
+         *   - signed_in：已有账号，直接登录；账号还是待选服时带上新生成的 password。
+         *   - needs_credentials：系统要求注册凭证，submission 是要暂存的补交凭证数据。
+         *   - registered：刚建档，password 是系统生成的密码。
+         *   带 password 时由调用方暂存，并在选服页展示一次（这个入口没有别的途径把密码交给用户）。
+         */
+        enterWithThirdPartyIdentity({ provider, oauthId, username, displayName }, ip) {
+            const id = String(oauthId);
+            const found = findOrLinkOAuthUser(dataStore, { provider, oauthId: id, username });
+            if (found.user) {
+                return signIn(found.user);
+            }
+            const name = displayName || username || `用户_${id.slice(0, 8)}`;
+            if (config.requireInviteCode || config.requireEmailVerification) {
+                // 先查闸门 1–2，免得用户填完注册凭证才发现注册不了；补交时会重新检查全部闸门
+                const blocked = checkOpenServer() ?? checkIpQuota(ip);
+                if (blocked) {
+                    return blocked;
+                }
+                return {
+                    ok: true,
+                    outcome: EntryOutcome.NEEDS_CREDENTIALS,
+                    submission: { provider, oauthId: id, username, displayName: name, ip },
+                };
+            }
+            const blocked = checkGates({ ip, credentials: NO_CREDENTIALS });
+            if (blocked) {
+                return blocked;
+            }
+            return registerThirdPartyIdentity({ provider, oauthId: id, name, ip, handle: found.newHandle }, NO_CREDENTIALS);
+        },
+
+        /**
+         * 补交凭证建档。先重新按第三方身份找账号（用户可能已在另一个标签页建档），已有账号时按
+         * 第三方身份进入的“已有账号”处理；否则重新检查全部闸门（停在补交凭证页期间情况可能已经变了）再建档。
+         * 新用户的用户名在这时重新生成，避免暂存期间被别人占用。
+         * @param {{ provider: string, oauthId: string, username?: string, displayName: string, ip: string } | null} submission
+         *   会话里暂存的补交凭证数据；没有（已失效）时传 null
+         * @param {object} fields 请求里的注册凭证字段：inviteCode、email、emailCode
+         * @returns {{ ok: true, outcome: 'signed_in', account: object, password?: string }
+         *   | { ok: true, outcome: 'registered', account: object, password: string }
+         *   | { ok: false, reason: string, message: string }}
+         *   signed_in 带 password 时由调用方暂存并在选服页展示一次；registered 的 password 只应在这次响应里返回。
+         */
+        registerWithSubmittedCredentials(submission, fields) {
+            if (!submission) {
+                return failure(FailureReason.CREDENTIALS_SUBMISSION_EXPIRED, '会话已过期，请重新登录');
+            }
+            const { provider, oauthId, username, displayName, ip } = submission;
+            const found = findOrLinkOAuthUser(dataStore, { provider, oauthId, username });
+            if (found.user) {
+                return signIn(found.user);
+            }
+            const normalized = normalizeCredentials(fields ?? {});
+            if (!normalized.ok) {
+                return normalized;
+            }
+            const { credentials } = normalized;
+            const blocked = checkGates({ ip, credentials });
+            if (blocked) {
+                return blocked;
+            }
+            return registerThirdPartyIdentity({ provider, oauthId, name: displayName, ip, handle: found.newHandle }, credentials);
+        },
+
+        /**
          * 选服：在目标服务器上给待选服账号开号，成功后账号记下服务器并变为已开通。
          * 开号失败时账号保持待选服、本地哈希不变，调用方应保留暂存密码，让用户换一台服务器重试。
          *
@@ -324,29 +449,6 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
                 ...(password.reset ? { password: hashPassword(password.value) } : {}),
             });
             return { ok: true, account: updated, loginUrl: `${server.url}/login` };
-        },
-
-        /**
-         * 过渡用：还没迁到本 module 的第三方身份入口（OAuth 回调、补交凭证）借用的闸门。
-         * 那两个入口迁成本 module 的操作后删除，届时对外只剩具名操作。
-         */
-        gates: {
-            checkOpenServer,
-            checkIpQuota,
-            /**
-             * 整理注册凭证字段并跑闸门 4–5。
-             * @returns {{ ok: true, inviteCode: string | null, email: string | null } | { ok: false, reason: string, message: string }}
-             */
-            checkCredentials(fields) {
-                const normalized = normalizeCredentials(fields ?? {});
-                if (!normalized.ok) {
-                    return normalized;
-                }
-                const { credentials } = normalized;
-                const blocked = checkInviteCode(credentials) ?? checkEmail(credentials);
-                return blocked ?? { ok: true, inviteCode: credentials.inviteCode, email: credentials.email };
-            },
-            createAccount,
         },
     };
 }
