@@ -9,7 +9,7 @@
 
 import { normalizeHandle } from './sillyTavernClient.js';
 import { generatePassword, hashPassword } from './passwords.js';
-import { findOrLinkOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
+import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
 
 /** 业务失败的原因（固定枚举）。路由按它映射状态码，不再匹配报错文案 */
 export const FailureReason = Object.freeze({
@@ -23,7 +23,20 @@ export const FailureReason = Object.freeze({
     EMAIL_TAKEN: 'email_taken',
     WRONG_EMAIL_CODE: 'wrong_email_code',
     INVITE_CODE_CONSUME_FAILED: 'invite_code_consume_failed',
+    // ---- 第三方身份 ----
+    /** 会话里暂存的补交凭证数据没有了（过期或升级前的旧数据） */
     CREDENTIALS_SUBMISSION_EXPIRED: 'credentials_submission_expired',
+    // ---- 选服 ----
+    ALREADY_ACTIVE: 'already_active',
+    /** 服务器不存在或已停用 */
+    SERVER_UNAVAILABLE: 'server_unavailable',
+    SERVER_REGISTRATION_PAUSED: 'server_registration_paused',
+    /** 会话里没有暂存密码的手动建档账号，需要重设密码 */
+    NEEDS_PASSWORD: 'needs_password',
+    /** 会话里没有暂存密码的第三方登录账号，需要重走第三方登录（会重新生成密码） */
+    NEEDS_OAUTH: 'needs_oauth',
+    /** SillyTavern 开号失败；message 里附带 SillyTavern 给的原因 */
+    SERVER_REGISTER_FAILED: 'server_register_failed',
 });
 
 /** 第三方身份进入、补交凭证建档成功时的结果种类 */
@@ -254,6 +267,26 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         };
     }
 
+    /**
+     * 选服开号用的明文密码。它只暂存在建档那次的会话里；会话过期后，
+     * 手动建档的账号要重设密码（reset 为 true，开号成功后本地哈希一并更新），
+     * 第三方登录的账号要重走第三方登录（那时会重新生成密码）。
+     * @returns {{ ok: true, value: string, reset: boolean } | { ok: false, reason: string, message: string }}
+     */
+    function passwordForServer(account, stashedPassword, newPassword) {
+        if (stashedPassword) {
+            return { ok: true, value: stashedPassword, reset: false };
+        }
+        if (isOAuthUser(account)) {
+            return failure(FailureReason.NEEDS_OAUTH, '会话已过期，请重新通过第三方登录完成注册');
+        }
+        const value = text(newPassword);
+        if (!value) {
+            return failure(FailureReason.NEEDS_PASSWORD, '会话已过期，请重新设置密码后再选择服务器');
+        }
+        return firstTooLong({ password: value }) ?? { ok: true, value, reset: true };
+    }
+
     return {
         /**
          * 手动建档。
@@ -363,6 +396,59 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
                 return blocked;
             }
             return registerThirdPartyIdentity({ provider, oauthId, name: displayName, ip, handle: found.newHandle }, credentials);
+        },
+
+        /**
+         * 选服：在目标服务器上给待选服账号开号，成功后账号记下服务器并变为已开通。
+         * 开号失败时账号保持待选服、本地哈希不变，调用方应保留暂存密码，让用户换一台服务器重试。
+         *
+         * 和建档不同，这是异步操作：要等 SillyTavern 回应。同一账号并发选服（连点两次、两个标签页）
+         * 可能在两台服务器上各开一个号，目前没有防护。
+         * @param {object} args
+         * @param {object} args.account 当前账号的记录
+         * @param {number | string} args.serverId 目标服务器 id
+         * @param {string} [args.stashedPassword] 会话里暂存的、属于这个账号的明文密码
+         * @param {unknown} [args.newPassword] 请求里重新设置的密码；只在没有暂存密码时使用
+         * @returns {Promise<{ ok: true, account: object, loginUrl: string }
+         *   | { ok: false, reason: string, message: string }>}
+         */
+        async selectServer({ account, serverId, stashedPassword, newPassword }) {
+            if (!serverId) {
+                return failure(FailureReason.INVALID_INPUT, '请选择一个服务器');
+            }
+            if (account.registrationStatus === 'active') {
+                return failure(FailureReason.ALREADY_ACTIVE, '该用户已激活');
+            }
+            const server = dataStore.getServerById(serverId);
+            if (!server || !server.isActive) {
+                return failure(FailureReason.SERVER_UNAVAILABLE, '服务器不存在或不可用');
+            }
+            if (server.registrationPaused === true) {
+                return failure(FailureReason.SERVER_REGISTRATION_PAUSED, '该服务器已暂停注册，无法绑定新用户');
+            }
+            const password = passwordForServer(account, stashedPassword, newPassword);
+            if (!password.ok) {
+                return password;
+            }
+            const client = createSillyTavernClient(server);
+            try {
+                await client.registerUser({
+                    handle: account.handle,
+                    name: account.name,
+                    password: password.value,
+                    email: account.email,
+                });
+            } catch (error) {
+                // 远端失败不是本系统的 bug：变成业务失败，账号保持待选服，可以换一台服务器重试
+                console.error('选服时在服务器上开号失败:', error);
+                return failure(FailureReason.SERVER_REGISTER_FAILED, `注册失败: ${error.message}`);
+            }
+            const updated = dataStore.updateUser(account.handle, {
+                serverId: server.id,
+                registrationStatus: 'active',
+                ...(password.reset ? { password: hashPassword(password.value) } : {}),
+            });
+            return { ok: true, account: updated, loginUrl: `${server.url}/login` };
         },
     };
 }

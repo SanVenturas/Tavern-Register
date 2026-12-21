@@ -18,7 +18,7 @@ import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
 import LoginLimiter from './loginLimiter.js';
 import { EmailService } from './emailService.js';
 import { systemClock } from './clock.js';
-import { hashPassword, verifyPassword } from './passwords.js';
+import { verifyPassword } from './passwords.js';
 import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
@@ -39,7 +39,21 @@ const REGISTRATION_FAILURE_STATUS = {
     [FailureReason.EMAIL_TAKEN]: 409,
     [FailureReason.WRONG_EMAIL_CODE]: 400,
     [FailureReason.INVITE_CODE_CONSUME_FAILED]: 400,
+    // ---- 第三方身份 ----
     [FailureReason.CREDENTIALS_SUBMISSION_EXPIRED]: 400,
+    // ---- 选服 ----
+    [FailureReason.ALREADY_ACTIVE]: 400,
+    [FailureReason.SERVER_UNAVAILABLE]: 404,
+    [FailureReason.SERVER_REGISTRATION_PAUSED]: 403,
+    [FailureReason.NEEDS_PASSWORD]: 409,
+    [FailureReason.NEEDS_OAUTH]: 409,
+    [FailureReason.SERVER_REGISTER_FAILED]: 502,
+};
+
+/** 部分 reason 在 JSON 响应里额外带的字段，供前端分支处理 */
+const REGISTRATION_FAILURE_FIELDS = {
+    [FailureReason.NEEDS_PASSWORD]: { needsPassword: true },
+    [FailureReason.NEEDS_OAUTH]: { needsOAuth: true },
 };
 
 /** OAuth 回调建档失败时的 HTML 错误页：标题和返回链接按 reason 选，正文是失败提示 */
@@ -152,6 +166,7 @@ export function createApp({
     function sendRegistrationFailure(res, failure) {
         res.status(REGISTRATION_FAILURE_STATUS[failure.reason] ?? 500).json({
             success: false,
+            ...REGISTRATION_FAILURE_FIELDS[failure.reason],
             message: failure.message,
         });
     }
@@ -642,94 +657,33 @@ export function createApp({
         });
     });
 
-    // 绑定服务器并远程注册
+    // 选服：在所选服务器上开号
     app.post('/api/users/bind-server', async (req, res) => {
-        const { serverId } = req.body;
         const handle = req.accountSession.currentAccount();
         if (!handle) {
             return res.status(401).json({ success: false, message: '会话已过期，请重新注册或登录' });
         }
-        if (!serverId) {
-            return res.status(400).json({ success: false, message: '请选择一个服务器' });
-        }
-
         try {
-            const user = dataStore.getUserByHandle(handle);
-            if (!user) {
+            const account = dataStore.getUserByHandle(handle);
+            if (!account) {
                 return res.status(404).json({ success: false, message: '用户不存在' });
             }
-
-            if (user.registrationStatus === 'active') {
-                 return res.status(400).json({ success: false, message: '该用户已激活' });
-            }
-
-            const server = dataStore.getServerById(serverId);
-            if (!server || !server.isActive) {
-                return res.status(404).json({ success: false, message: '服务器不存在或不可用' });
-            }
-
-            // 检查服务器是否暂停注册
-            if (server.registrationPaused === true) {
-                return res.status(403).json({ success: false, message: '该服务器已暂停注册，无法绑定新用户' });
-            }
-
-            // 远程注册需要明文密码，它只暂存在注册时的会话里。会话过期后：
-            // 手动用户需要重新设置密码，OAuth 用户需要重新走一遍 OAuth（会重新生成密码）。
-            let remotePassword = req.accountSession.stashedPassword();
-            let passwordReset = false;
-            if (!remotePassword) {
-                if (isOAuthUser(user)) {
-                    return res.status(409).json({
-                        success: false,
-                        needsOAuth: true,
-                        message: '会话已过期，请重新通过第三方登录完成注册',
-                    });
-                }
-                const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-                if (!newPassword) {
-                    return res.status(409).json({
-                        success: false,
-                        needsPassword: true,
-                        message: '会话已过期，请重新设置密码后再选择服务器',
-                    });
-                }
-                if (newPassword.length > 128) {
-                    return res.status(400).json({ success: false, message: '密码过长（最多 128 个字符）' });
-                }
-                remotePassword = newPassword;
-                passwordReset = true;
-            }
-
-            // 初始化客户端连接目标服务器
-            const client = createSillyTavernClient(server);
-
-            // 远程注册（包含邮箱信息）
-            await client.registerUser({
-                handle: user.handle,
-                name: user.name,
-                password: remotePassword,
-                email: user.email // 将邮箱上传到酒馆
+            const result = await registration.selectServer({
+                account,
+                serverId: req.body?.serverId,
+                stashedPassword: req.accountSession.stashedPassword(),
+                newPassword: req.body?.password,
             });
-
-            // 更新本地状态；重新设置过密码时，本地哈希一并更新
-            dataStore.updateUser(handle, {
-                serverId: server.id,
-                registrationStatus: 'active',
-                ...(passwordReset ? { password: hashPassword(remotePassword) } : {}),
-            });
-
+            if (!result.ok) {
+                return sendRegistrationFailure(res, result);
+            }
             // 账号已开通，暂存的明文密码不再需要；当前账号不变
             req.accountSession.clearStashedPassword();
-
-            res.json({
-                success: true,
-                loginUrl: `${server.url}/login`, // 返回该服务器的登录地址
-                message: '注册成功！'
-            });
-
+            res.json({ success: true, loginUrl: result.loginUrl, message: '注册成功！' });
         } catch (error) {
-            console.error('绑定服务器失败:', error);
-            res.status(500).json({ success: false, message: `注册失败: ${error.message}` });
+            // SillyTavern 开号失败已在注册 module 里变成 reason，走到这里的只有本系统的 bug
+            console.error('选服请求失败：', error);
+            res.status(500).json({ success: false, message: '发生未知错误，请稍后再试。' });
         }
     });
 
