@@ -113,6 +113,17 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+/**
+ * 第三方身份进入后把会话切换到这个账号。注册 module 带回了新生成的密码时暂存它，由选服页展示一次：
+ * 回调是重定向，补交凭证时的“已有账号”也不在响应里返回密码，没有别的途径交给用户。
+ */
+function switchToEnteredAccount(accountSession, { account, password }) {
+    accountSession.switchAccount(account.handle);
+    if (password) {
+        accountSession.stashPassword(account.handle, password, { showOnSelectServer: true });
+    }
+}
+
 function appendLog(message) {
     console.log(message.trim());
 }
@@ -949,11 +960,8 @@ export function createApp({
                 req.accountSession.stashCredentialsSubmission(entered.submission);
                 return res.redirect('/oauth/invite');
             }
-            // 已有账号直接登录，或刚建档。回调是重定向，新生成的密码由选服页展示一次
-            req.accountSession.switchAccount(entered.account.handle);
-            if (entered.password) {
-                req.accountSession.stashPassword(entered.account.handle, entered.password, { showOnSelectServer: true });
-            }
+            // 已有账号直接登录，或刚建档
+            switchToEnteredAccount(req.accountSession, entered);
             res.redirect('/select-server');
 
         } catch (error) {
@@ -987,12 +995,9 @@ export function createApp({
             }
 
             req.accountSession.clearOAuthState();
-            req.accountSession.switchAccount(result.account.handle);
             if (result.outcome === EntryOutcome.SIGNED_IN) {
-                // 第三方身份已在别处建档（例如另一个标签页）：直接登录，新生成的密码由选服页展示一次
-                if (result.password) {
-                    req.accountSession.stashPassword(result.account.handle, result.password, { showOnSelectServer: true });
-                }
+                // 第三方身份已在别处建档（例如另一个标签页）：直接登录
+                switchToEnteredAccount(req.accountSession, result);
                 return res.json({
                     success: false,
                     isAlreadyRegistered: true,
@@ -1003,6 +1008,7 @@ export function createApp({
             }
 
             // 刚建档：生成的密码只在这次响应里返回
+            req.accountSession.switchAccount(result.account.handle);
             req.accountSession.stashPassword(result.account.handle, result.password);
             res.json({
                 success: true,
