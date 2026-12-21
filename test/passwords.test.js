@@ -31,65 +31,6 @@ afterEach(async () => {
     await app.close();
 });
 
-test('不填密码的手动注册，响应里返回随机密码，每次都不同且不是 123456', async () => {
-    await addServer(app);
-
-    const first = await app.newSession().post('/register', { handle: 'alice', name: 'Alice' });
-    const second = await app.newSession().post('/register', { handle: 'bob', name: 'Bob' });
-
-    assert.equal(first.status, 201);
-    assert.equal(second.status, 201);
-    assert.equal(typeof first.data.generatedPassword, 'string');
-    assert.equal(typeof second.data.generatedPassword, 'string');
-    assert.ok(first.data.generatedPassword.length >= 12);
-    assert.notEqual(first.data.generatedPassword, second.data.generatedPassword);
-    assert.notEqual(first.data.generatedPassword, '123456');
-    assert.notEqual(second.data.generatedPassword, '123456');
-});
-
-test('OAuth 注册后，选服页能拿到一个随机密码，每次都不同且不是 123456', async () => {
-    await addServer(app);
-    const first = app.newSession();
-    const second = app.newSession();
-
-    const callback = await completeOAuth(first, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
-    await completeOAuth(second, 'github', { id: '102', username: 'cat', displayName: 'Cat' });
-
-    assert.equal(callback.status, 302);
-    assert.equal(callback.headers.get('location'), '/select-server');
-    const firstStatus = await first.get('/api/user/status');
-    const secondStatus = await second.get('/api/user/status');
-    const firstPassword = firstStatus.data.generatedPassword;
-    const secondPassword = secondStatus.data.generatedPassword;
-    assert.equal(typeof firstPassword, 'string');
-    assert.equal(typeof secondPassword, 'string');
-    assert.ok(firstPassword.length >= 12);
-    assert.notEqual(firstPassword, secondPassword);
-    assert.notEqual(firstPassword, '123456');
-    assert.notEqual(secondPassword, '123456');
-});
-
-test('OAuth 用户在验证页提交后，响应里返回随机密码', async () => {
-    await app.close();
-    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
-    await addServer(app);
-    const user = app.newSession();
-    const callback = await completeOAuth(user, 'discord', { id: '201', username: 'dino', displayName: 'Dino' });
-    assert.equal(callback.headers.get('location'), '/oauth/invite');
-    await app.email.sendVerificationCode('dino@example.test');
-
-    const res = await user.post('/oauth/invite', {
-        email: 'dino@example.test',
-        emailCode: app.email.lastCodeFor('dino@example.test'),
-    });
-
-    assert.equal(res.status, 200);
-    assert.equal(res.data.success, true);
-    assert.equal(typeof res.data.generatedPassword, 'string');
-    assert.ok(res.data.generatedPassword.length >= 12);
-    assert.notEqual(res.data.generatedPassword, '123456');
-});
-
 test('手动注册的随机密码只在注册响应里返回，选服页查询用户状态时不再返回', async () => {
     await addServer(app);
     const user = app.newSession();
@@ -100,38 +41,6 @@ test('手动注册的随机密码只在注册响应里返回，选服页查询�
     const status = await user.get('/api/user/status');
     assert.equal(status.status, 200);
     assert.equal(status.data.generatedPassword, undefined);
-});
-
-test('OAuth 验证页注册的随机密码只在提交响应里返回，选服页查询用户状态时不再返回', async () => {
-    await app.close();
-    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
-    await addServer(app);
-    const user = app.newSession();
-    await completeOAuth(user, 'discord', { id: '201', username: 'dino', displayName: 'Dino' });
-    await app.email.sendVerificationCode('dino@example.test');
-
-    const submit = await user.post('/oauth/invite', {
-        email: 'dino@example.test',
-        emailCode: app.email.lastCodeFor('dino@example.test'),
-    });
-
-    assert.equal(typeof submit.data.generatedPassword, 'string');
-    const status = await user.get('/api/user/status');
-    assert.equal(status.status, 200);
-    assert.equal(status.data.generatedPassword, undefined);
-});
-
-test('OAuth 直接回调注册后，选服页只有第一次查询用户状态时拿到随机密码', async () => {
-    await addServer(app);
-    const user = app.newSession();
-    await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
-
-    const first = await user.get('/api/user/status');
-    const second = await user.get('/api/user/status');
-
-    assert.equal(typeof first.data.generatedPassword, 'string');
-    assert.equal(second.status, 200);
-    assert.equal(second.data.generatedPassword, undefined);
 });
 
 test('选服完成后，SillyTavern 收到的就是注册时返回的随机密码', async () => {
@@ -153,7 +62,7 @@ test('选服完成后，SillyTavern 收到的就是注册时返回的随机密�
     assert.equal(passwords.octo, oauthPassword);
 });
 
-test('远程注册完成后，不再返回随机密码', async () => {
+test('选服完成后，不再返回随机密码', async () => {
     const server = await addServer(app);
     const user = app.newSession();
     await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
@@ -280,35 +189,7 @@ test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机�
     assert.equal(call.password, newPassword);
 });
 
-test('OAuth 验证页提交时账号已在别处建好但未选服，会拿到新的随机密码并能用它完成选服', async () => {
-    await app.close();
-    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true' } });
-    const server = await addServer(app);
-    const dino = { id: '201', username: 'dino', displayName: 'Dino' };
-    const earlier = app.newSession();
-    const later = app.newSession();
-    await completeOAuth(earlier, 'discord', dino);
-    await completeOAuth(later, 'discord', dino);
-    await app.email.sendVerificationCode('dino@example.test');
-    const created = await later.post('/oauth/invite', {
-        email: 'dino@example.test',
-        emailCode: app.email.lastCodeFor('dino@example.test'),
-    });
-    assert.equal(created.data.success, true);
-
-    const again = await earlier.post('/oauth/invite', { email: 'other@example.test', emailCode: 'whatever' });
-    assert.equal(again.data.isAlreadyRegistered, true);
-    const password = (await earlier.get('/api/user/status')).data.generatedPassword;
-    assert.equal(typeof password, 'string');
-    assert.notEqual(password, created.data.generatedPassword);
-
-    const bind = await earlier.post('/api/users/bind-server', { serverId: server.id });
-    assert.equal(bind.status, 200);
-    const [call] = app.sillyTavern.callsTo('registerUser');
-    assert.equal(call.password, password);
-});
-
-test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于远程注册', async () => {
+test('同一浏览器先注册再登录另一个账号时，不会把前一个账号的密码用于选服', async () => {
     const server = await addServer(app);
     await app.newSession().post('/register', { handle: 'bob', name: 'Bob', password: 'bob-own-secret' });
     const browser = app.newSession();

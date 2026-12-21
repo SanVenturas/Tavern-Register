@@ -3,7 +3,7 @@ import { normalizeHandle } from './sillyTavernClient.js';
 const OAUTH_METHOD_PREFIX = 'oauth:';
 
 /**
- * 用户记录里标识"通过某个第三方提供商注册"的字段。
+ * 账号记录里标识"通过某个第三方提供商注册"的字段。
  * @param {string} provider
  * @param {string} oauthId 提供商用户 ID
  */
@@ -28,7 +28,7 @@ export function isOAuthUser(user) {
 
 /**
  * 查找绑定了该第三方身份的用户，必要时把旧数据里的同名用户关联上（会写数据文件）。
- * 按"提供商 + 提供商用户 ID"认人，不按用户名。
+ * 按第三方身份（提供商 + 提供商用户 ID）找账号，不按用户名。
  *
  * - 已绑定该身份的用户：直接返回。
  * - 旧数据（没有 oauthId 的 OAuth 用户）：只有注册方式是同一提供商、且规范化后的用户名一致时，
