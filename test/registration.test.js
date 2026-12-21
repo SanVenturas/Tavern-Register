@@ -1,7 +1,10 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { addServer, loginAsAdmin, startTestApp } from './helpers/harness.js';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { addServer, loginAsAdmin, seedLegacyUsers, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -61,26 +64,115 @@ test('没有当前账号时，首页送回登录页，登录页正常显示', as
     assert.equal(login.status, 200);
 });
 
-test('绑定服务器后，账号建到 SillyTavern 上并返回登录地址', async () => {
+test('选服成功：用会话里暂存的密码开号，返回登录地址；之后用户状态里是已开通和所选服务器', async () => {
     const server = await addServer(app, { url: 'http://st-one.test:8000' });
     const user = app.newSession();
-    await user.post('/register', { handle: 'Alice', name: 'Alice', password: 'alice-password' });
+    await user.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
 
     const bind = await user.post('/api/users/bind-server', { serverId: server.id });
 
     assert.equal(bind.status, 200);
     assert.equal(bind.data.success, true);
     assert.equal(bind.data.loginUrl, 'http://st-one.test:8000/login');
-    const registerCalls = app.sillyTavern.callsTo('registerUser');
-    assert.equal(registerCalls.length, 1);
-    assert.equal(registerCalls[0].serverUrl, 'http://st-one.test:8000');
-    assert.equal(registerCalls[0].handle, 'alice');
-    assert.equal(registerCalls[0].name, 'Alice');
-    assert.equal(registerCalls[0].password, 'alice-password');
-
+    assert.deepEqual(app.sillyTavern.callsTo('registerUser').map(c => [c.handle, c.password]), [['alice', 'alice-password']]);
     const status = await user.get('/api/user/status');
     assert.equal(status.data.registrationStatus, 'active');
     assert.equal(status.data.serverId, server.id);
+});
+
+test('选服时 SillyTavern 开号失败返回 502 和原因；会话里的暂存密码还在，换一台服务器重试能成功', async () => {
+    const broken = await addServer(app, { url: 'http://st-one.test:8000' });
+    const other = await addServer(app, { url: 'http://st-two.test:8000' });
+    app.sillyTavern.addExistingUser('http://st-one.test:8000', 'alice');
+    const user = app.newSession();
+    await user.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+
+    const failed = await user.post('/api/users/bind-server', { serverId: broken.id });
+
+    assert.equal(failed.status, 502);
+    assert.equal(failed.data.success, false);
+    assert.equal(failed.data.message, '注册失败: 该用户已存在');
+    assert.equal((await user.get('/api/user/status')).data.registrationStatus, 'pending_selection');
+
+    const retried = await user.post('/api/users/bind-server', { serverId: other.id });
+
+    assert.equal(retried.status, 200);
+    assert.equal(retried.data.loginUrl, 'http://st-two.test:8000/login');
+    assert.deepEqual(app.sillyTavern.callsTo('registerUser').map(c => [c.serverUrl, c.password]), [
+        ['http://st-one.test:8000', 'alice-password'],
+        ['http://st-two.test:8000', 'alice-password'],
+    ]);
+});
+
+test('选服失败的原因映射成对应的状态码：没选服务器 400、已开通 400、服务器不存在 404、暂停注册 403', async () => {
+    const server = await addServer(app);
+    const paused = await addServer(app);
+    const admin = await loginAsAdmin(app);
+    await admin.put(`/api/admin/servers/${paused.id}`, { registrationPaused: true });
+    const pending = app.newSession();
+    await pending.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
+    const active = app.newSession();
+    await active.post('/register', { handle: 'bob', name: 'Bob', password: 'bob-password' });
+    assert.equal((await active.post('/api/users/bind-server', { serverId: server.id })).status, 200);
+
+    const noServer = await pending.post('/api/users/bind-server', {});
+    const alreadyActive = await active.post('/api/users/bind-server', { serverId: server.id });
+    const missing = await pending.post('/api/users/bind-server', { serverId: 999 });
+    const pausedResult = await pending.post('/api/users/bind-server', { serverId: paused.id });
+
+    assert.equal(noServer.status, 400);
+    assert.equal(alreadyActive.status, 400);
+    assert.equal(missing.status, 404);
+    assert.equal(pausedResult.status, 403);
+    for (const res of [noServer, alreadyActive, missing, pausedResult]) {
+        assert.equal(res.data.success, false);
+        assert.equal(typeof res.data.message, 'string');
+    }
+});
+
+/**
+ * 让会话里的当前账号回到待选服、且会话里没有它的暂存密码（相当于暂存密码随旧会话丢了）：
+ * 先正常选服（成功后暂存密码被清除），再把数据文件里的账号改回待选服。
+ */
+async function pendingSessionWithoutStash(account) {
+    const first = await addServer(app, { url: 'http://st-first.test:8000' });
+    const browser = app.newSession();
+    await browser.post('/register', { handle: account.handle, name: account.handle, password: 'first-password' });
+    assert.equal((await browser.post('/api/users/bind-server', { serverId: first.id })).status, 200);
+    const { password } = JSON.parse(fs.readFileSync(path.join(app.dataDir, 'users.json'), 'utf8'))[0];
+    seedLegacyUsers(app, [{ registrationStatus: 'pending_selection', password, ...account }]);
+    const server = await addServer(app, { url: 'http://st-second.test:8000' });
+    return { browser, server };
+}
+
+test('会话里没有暂存密码时，手动建档的账号返回 409 和 needsPassword；带上新密码重试即可开号，之后用新密码能登录', async () => {
+    const { browser, server } = await pendingSessionWithoutStash({ handle: 'alice', registrationMethod: 'manual' });
+
+    const needsPassword = await browser.post('/api/users/bind-server', { serverId: server.id });
+
+    assert.equal(needsPassword.status, 409);
+    assert.equal(needsPassword.data.success, false);
+    assert.equal(needsPassword.data.needsPassword, true);
+    assert.equal(needsPassword.data.needsOAuth, undefined);
+
+    const retried = await browser.post('/api/users/bind-server', { serverId: server.id, password: 'new-password' });
+
+    assert.equal(retried.status, 200);
+    assert.equal(app.sillyTavern.callsTo('registerUser').at(-1).password, 'new-password');
+    assert.equal((await app.newSession().post('/api/login', { handle: 'alice', password: 'new-password' })).status, 200);
+});
+
+test('会话里没有暂存密码时，第三方登录的账号返回 409 和 needsOAuth', async () => {
+    const { browser, server } = await pendingSessionWithoutStash({
+        handle: 'alice', registrationMethod: 'oauth:github', oauthProvider: 'github', oauthId: '101',
+    });
+
+    const res = await browser.post('/api/users/bind-server', { serverId: server.id, password: 'whatever' });
+
+    assert.equal(res.status, 409);
+    assert.equal(res.data.success, false);
+    assert.equal(res.data.needsOAuth, true);
+    assert.equal(res.data.needsPassword, undefined);
 });
 
 test('输入超长时返回 400 和提示，而不是 500', async () => {
