@@ -23,6 +23,7 @@ export const FailureReason = Object.freeze({
     EMAIL_TAKEN: 'email_taken',
     WRONG_EMAIL_CODE: 'wrong_email_code',
     INVITE_CODE_CONSUME_FAILED: 'invite_code_consume_failed',
+    CREDENTIALS_SUBMISSION_EXPIRED: 'credentials_submission_expired',
 });
 
 /** 第三方身份进入、补交凭证建档成功时的结果种类 */
@@ -332,26 +333,36 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         },
 
         /**
-         * 过渡用：还没迁到本 module 的第三方身份入口（OAuth 回调、补交凭证）借用的闸门。
-         * 那两个入口迁成本 module 的操作后删除，届时对外只剩具名操作。
+         * 补交凭证建档。先重新按第三方身份找账号（用户可能已在另一个标签页建档），已有账号时按
+         * 第三方身份进入的“已有账号”处理；否则重新检查全部闸门（停在补交凭证页期间情况可能已经变了）再建档。
+         * 新用户的用户名在这时重新生成，避免暂存期间被别人占用。
+         * @param {{ provider: string, oauthId: string, username?: string, displayName: string, ip: string } | null} submission
+         *   会话里暂存的补交凭证数据；没有（已失效）时传 null
+         * @param {object} fields 请求里的注册凭证字段：inviteCode、email、emailCode
+         * @returns {{ ok: true, outcome: 'signed_in', account: object, password?: string }
+         *   | { ok: true, outcome: 'registered', account: object, password: string }
+         *   | { ok: false, reason: string, message: string }}
+         *   signed_in 带 password 时由调用方暂存并在选服页展示一次；registered 的 password 只应在这次响应里返回。
          */
-        gates: {
-            checkOpenServer,
-            checkIpQuota,
-            /**
-             * 整理注册凭证字段并跑闸门 4–5。
-             * @returns {{ ok: true, inviteCode: string | null, email: string | null } | { ok: false, reason: string, message: string }}
-             */
-            checkCredentials(fields) {
-                const normalized = normalizeCredentials(fields ?? {});
-                if (!normalized.ok) {
-                    return normalized;
-                }
-                const { credentials } = normalized;
-                const blocked = checkInviteCode(credentials) ?? checkEmail(credentials);
-                return blocked ?? { ok: true, inviteCode: credentials.inviteCode, email: credentials.email };
-            },
-            createAccount,
+        registerWithSubmittedCredentials(submission, fields) {
+            if (!submission) {
+                return failure(FailureReason.CREDENTIALS_SUBMISSION_EXPIRED, '会话已过期，请重新登录');
+            }
+            const { provider, oauthId, username, displayName, ip } = submission;
+            const found = findOrLinkOAuthUser(dataStore, { provider, oauthId, username });
+            if (found.user) {
+                return signIn(found.user);
+            }
+            const normalized = normalizeCredentials(fields ?? {});
+            if (!normalized.ok) {
+                return normalized;
+            }
+            const { credentials } = normalized;
+            const blocked = checkGates({ ip, credentials });
+            if (blocked) {
+                return blocked;
+            }
+            return registerThirdPartyIdentity({ provider, oauthId, name: displayName, ip, handle: found.newHandle }, credentials);
         },
     };
 }

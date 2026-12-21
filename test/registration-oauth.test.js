@@ -297,3 +297,177 @@ test('第三方身份建档成功输出一条审计日志：时间取自注入�
         `[OAuth注册审计] 时间 2026-01-01T01:30:00.000Z，IP ${IP}，提供商 github，用户名 octo，邮箱 无，邀请码 无`,
     ]);
 });
+
+/** 走一遍第三方身份进入，拿到要暂存的补交凭证数据 */
+function submissionFor(registration, thirdParty = identity(), ip = IP) {
+    const entered = registration.enterWithThirdPartyIdentity(thirdParty, ip);
+    assert.equal(entered.outcome, EntryOutcome.NEEDS_CREDENTIALS);
+    return entered.submission;
+}
+
+function createInviteCode(inviteCodeService, options = {}) {
+    const [{ code }] = inviteCodeService.createInviteCodes({ count: 1, maxUses: 1, ...options });
+    return code;
+}
+
+function usedCountOf(dataStore, code) {
+    return dataStore.getInviteCodes().find(c => c.code === code).usedCount;
+}
+
+test('补交凭证建档：用有效邀请码建档，账号待选服并记下第三方身份，邀请码已用次数加 1，返回生成的密码', () => {
+    const { registration, dataStore, inviteCodeService } = setup({ env: INVITE_ONLY });
+    const code = createInviteCode(inviteCodeService, { maxUses: 2 });
+    const submission = submissionFor(registration);
+
+    const result = registration.registerWithSubmittedCredentials(submission, { inviteCode: ` ${code.toLowerCase()} ` });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, EntryOutcome.REGISTERED);
+    assert.equal(result.account.handle, 'octo');
+    const stored = dataStore.getUserByHandle('octo');
+    assert.equal(stored.registrationStatus, 'pending_selection');
+    assert.equal(stored.name, 'Octo');
+    assert.equal(stored.ip, IP);
+    assert.equal(stored.oauthProvider, 'github');
+    assert.equal(stored.oauthId, '42');
+    assert.equal(stored.inviteCode, code);
+    assert.ok(verifyPassword(result.password, stored.password));
+    assert.equal(usedCountOf(dataStore, code), 1);
+});
+
+test('补交凭证建档：暂存的补交凭证数据已失效（会话里没有）时返回补交凭证已失效', () => {
+    const { registration, dataStore } = setup({ env: INVITE_ONLY });
+
+    const result = registration.registerWithSubmittedCredentials(null, { inviteCode: 'ANYTHING' });
+
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, FailureReason.CREDENTIALS_SUBMISSION_EXPIRED);
+    assert.equal(result.message, '会话已过期，请重新登录');
+    assert.deepEqual(dataStore.getUsers(), []);
+});
+
+test('补交凭证建档：重新检查全部闸门；同时触发多道时报错顺序与手动建档一致（服务器 → IP 名额 → 邀请码 → 邮箱验证码）', async () => {
+    const { registration, dataStore, inviteCodeService, emailService } = setup({
+        env: { REQUIRE_INVITE_CODE: 'true', REQUIRE_EMAIL_VERIFICATION: 'true', ENABLE_IP_LIMIT: 'true' },
+    });
+    const code = createInviteCode(inviteCodeService);
+    const submission = submissionFor(registration);
+    await emailService.sendVerificationCode('octo@example.test');
+    const emailCode = emailService.lastCodeFor('octo@example.test');
+    // 停在补交凭证页期间，同一 IP 用掉了名额，服务器也都暂停了注册
+    dataStore.recordUser({ handle: 'alice', name: 'Alice', ip: IP, registrationMethod: 'manual', registrationStatus: 'pending_selection' });
+    for (const server of dataStore.getServers()) {
+        dataStore.updateServer(server.id, { registrationPaused: true });
+    }
+    const bad = { inviteCode: 'NOSUCHCODE', email: 'octo@example.test', emailCode: '000000' };
+
+    assert.equal(registration.registerWithSubmittedCredentials(submission, bad).reason, FailureReason.NO_OPEN_SERVER);
+    for (const server of dataStore.getServers()) {
+        dataStore.updateServer(server.id, { registrationPaused: false });
+    }
+    assert.equal(registration.registerWithSubmittedCredentials(submission, bad).reason, FailureReason.IP_LIMIT_REACHED);
+    dataStore.deleteUser('alice');
+    assert.equal(registration.registerWithSubmittedCredentials(submission, bad).reason, FailureReason.INVALID_INVITE_CODE);
+    assert.equal(registration.registerWithSubmittedCredentials(submission, { ...bad, inviteCode: code }).reason,
+        FailureReason.WRONG_EMAIL_CODE);
+
+    // 前面几次失败都没有扣邀请码、也没有消耗验证码
+    assert.equal(usedCountOf(dataStore, code), 0);
+    const created = registration.registerWithSubmittedCredentials(submission, { ...bad, inviteCode: code, emailCode });
+    assert.equal(created.outcome, EntryOutcome.REGISTERED);
+    assert.equal(created.account.email, 'octo@example.test');
+});
+
+test('补交凭证建档：邀请码为空、不存在或已用完时返回邀请码无效，不建档也不扣次数', () => {
+    const { registration, dataStore, inviteCodeService } = setup({ env: INVITE_ONLY });
+    const code = createInviteCode(inviteCodeService, { maxUses: 1 });
+    registration.registerManually({ handle: 'alice', name: 'Alice', inviteCode: code }, OTHER_IP);
+    const submission = submissionFor(registration);
+
+    const cases = [
+        [{}, '邀请码不能为空'],
+        [{ inviteCode: 'NOSUCHCODE' }, '邀请码不存在'],
+        [{ inviteCode: code }, '邀请码已用完'],
+    ];
+    for (const [fields, message] of cases) {
+        const result = registration.registerWithSubmittedCredentials(submission, fields);
+        assert.equal(result.reason, FailureReason.INVALID_INVITE_CODE);
+        assert.equal(result.message, message);
+    }
+    assert.deepEqual(dataStore.getUsers().map(u => u.handle), ['alice']);
+    assert.equal(usedCountOf(dataStore, code), 1);
+});
+
+test('补交凭证建档：未开启邀请码时忽略提交的邀请码，不校验也不保存', async () => {
+    const { registration, dataStore, emailService } = setup({ env: EMAIL_ONLY });
+    const submission = submissionFor(registration);
+    await emailService.sendVerificationCode('octo@example.test');
+
+    const result = registration.registerWithSubmittedCredentials(submission, {
+        inviteCode: 'ANYTHING', email: 'Octo@Example.test', emailCode: emailService.lastCodeFor('octo@example.test'),
+    });
+
+    assert.equal(result.outcome, EntryOutcome.REGISTERED);
+    const stored = dataStore.getUserByHandle('octo');
+    assert.equal(stored.inviteCode, null);
+    assert.equal(stored.email, 'octo@example.test');
+});
+
+test('补交凭证建档：注册凭证超长时返回输入不合法', () => {
+    const { registration } = setup({ env: INVITE_ONLY });
+    const submission = submissionFor(registration);
+
+    const result = registration.registerWithSubmittedCredentials(submission, { inviteCode: 'X'.repeat(33) });
+
+    assert.equal(result.reason, FailureReason.INVALID_INPUT);
+    assert.equal(result.message, '邀请码过长（最多 32 个字符）');
+});
+
+test('补交凭证建档：第三方身份已在别处建档时直接登录，不再检查注册凭证；账号待选服时重新生成密码', () => {
+    const { registration, dataStore, inviteCodeService } = setup({ env: INVITE_ONLY });
+    const code = createInviteCode(inviteCodeService, { maxUses: 5 });
+    const earlier = submissionFor(registration);
+    const later = submissionFor(registration);
+    const created = registration.registerWithSubmittedCredentials(later, { inviteCode: code });
+
+    const again = registration.registerWithSubmittedCredentials(earlier, { inviteCode: 'NOSUCHCODE' });
+
+    assert.equal(again.ok, true);
+    assert.equal(again.outcome, EntryOutcome.SIGNED_IN);
+    assert.equal(again.account.handle, 'octo');
+    assert.equal(typeof again.password, 'string');
+    assert.notEqual(again.password, created.password);
+    assert.ok(verifyPassword(again.password, dataStore.getUserByHandle('octo').password));
+    assert.equal(dataStore.getUsers().length, 1);
+    assert.equal(usedCountOf(dataStore, code), 1);
+});
+
+test('补交凭证建档：用户名在提交时重新生成，停在补交凭证页期间被别人占用就加数字后缀', () => {
+    const { registration, inviteCodeService } = setup({ env: INVITE_ONLY });
+    const code = createInviteCode(inviteCodeService, { maxUses: 5 });
+    const submission = submissionFor(registration);
+    registration.registerManually({ handle: 'octo', name: 'Someone', inviteCode: code }, OTHER_IP);
+
+    const result = registration.registerWithSubmittedCredentials(submission, { inviteCode: code });
+
+    assert.equal(result.outcome, EntryOutcome.REGISTERED);
+    assert.equal(result.account.handle, 'octo-2');
+});
+
+test('补交凭证建档成功输出一条审计日志：时间取自注入的时钟，记下邮箱和邀请码', async () => {
+    const { registration, inviteCodeService, emailService, clock } = setup({
+        env: { REQUIRE_INVITE_CODE: 'true', REQUIRE_EMAIL_VERIFICATION: 'true' },
+    });
+    const code = createInviteCode(inviteCodeService);
+    const submission = submissionFor(registration);
+    clock.advance(60 * 1000);
+    await emailService.sendVerificationCode('octo@example.test');
+
+    registration.registerWithSubmittedCredentials(submission, {
+        inviteCode: code, email: 'octo@example.test', emailCode: emailService.lastCodeFor('octo@example.test'),
+    });
+
+    assert.deepEqual(auditLines, [
+        `[OAuth注册审计] 时间 2026-01-01T00:01:00.000Z，IP ${IP}，提供商 github，用户名 octo，邮箱 octo@example.test，邀请码 ${code}`,
+    ]);
+});

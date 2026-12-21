@@ -3,7 +3,7 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { addServer, currentHandle, oauthLogin, startTestApp } from './helpers/harness.js';
+import { addServer, currentHandle, loginAsAdmin, oauthLogin, startTestApp } from './helpers/harness.js';
 
 const OCTO = { id: '42', username: 'octo', displayName: 'Octo' };
 
@@ -28,21 +28,6 @@ test('OAuth 回调建档后重定向到选服页，会话进入新账号，选�
     assert.equal(typeof first.data.generatedPassword, 'string');
     assert.equal(second.status, 200);
     assert.equal(second.data.generatedPassword, undefined);
-});
-
-test('待选服的 OAuth 用户在新会话里再次登录，进入原账号，选服页展示一次新生成的密码', async () => {
-    app = await startTestApp();
-    await addServer(app);
-    const first = await oauthLogin(app, 'github', OCTO);
-    const firstPassword = (await first.session.get('/api/user/status')).data.generatedPassword;
-
-    const { session, callback } = await oauthLogin(app, 'github', OCTO);
-
-    assert.equal(callback.headers.get('location'), '/select-server');
-    const status = await session.get('/api/user/status');
-    assert.equal(status.data.handle, 'octo');
-    assert.equal(typeof status.data.generatedPassword, 'string');
-    assert.notEqual(status.data.generatedPassword, firstPassword);
 });
 
 test('OAuth 回调遇到没有开放的服务器时返回 503 错误页，IP 名额已用完时返回 403 错误页，都不进入任何账号', async () => {
@@ -82,4 +67,79 @@ test('OAuth 回调的 state 对不上或没有授权码时返回 400 错误页',
     assert.equal(noCode.status, 400);
     assert.match(noCode.text, /未收到授权码/);
     assert.equal(await currentHandle(session), null);
+});
+
+/** 开启邮箱验证，走完 OAuth 回调停在补交凭证页，返回该会话 */
+async function untilCredentialsPage(env = {}) {
+    app = await startTestApp({ env: { REQUIRE_EMAIL_VERIFICATION: 'true', ...env } });
+    await addServer(app);
+    const { session, callback } = await oauthLogin(app, 'github', OCTO);
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get('location'), '/oauth/invite');
+    return session;
+}
+
+async function submitEmail(session, email = 'octo@example.test') {
+    await app.email.sendVerificationCode(email);
+    return session.post('/oauth/invite', { email, emailCode: app.email.lastCodeFor(email) });
+}
+
+test('要求注册凭证时 OAuth 回调重定向到补交凭证页；提交后建档，生成的密码只在这次响应里返回，会话进入新账号', async () => {
+    const session = await untilCredentialsPage();
+    const page = await session.get('/oauth/invite');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+
+    const submit = await submitEmail(session);
+
+    assert.equal(submit.status, 200);
+    assert.equal(submit.data.success, true);
+    assert.equal(submit.data.handle, 'octo');
+    assert.equal(typeof submit.data.generatedPassword, 'string');
+    assert.equal(submit.data.loginUrl, '/select-server');
+    assert.equal(submit.data.redirectUrl, '/select-server');
+    const status = await session.get('/api/user/status');
+    assert.equal(status.data.handle, 'octo');
+    assert.equal(status.data.generatedPassword, undefined);
+    // 补交凭证完成后暂存数据被清掉，补交凭证页不再打开
+    assert.equal((await session.get('/oauth/invite')).headers.get('location'), '/');
+});
+
+test('补交凭证时第三方身份已在别处建档，返回 isAlreadyRegistered 并直接登录，选服页展示一次新密码', async () => {
+    const earlier = await untilCredentialsPage();
+    const later = (await oauthLogin(app, 'github', OCTO)).session;
+    const created = await submitEmail(later);
+
+    const again = await earlier.post('/oauth/invite', { email: 'other@example.test', emailCode: 'whatever' });
+
+    assert.equal(again.status, 200);
+    assert.equal(again.data.success, false);
+    assert.equal(again.data.isAlreadyRegistered, true);
+    assert.equal(again.data.handle, 'octo');
+    assert.equal(again.data.loginUrl, '/select-server');
+    const status = await earlier.get('/api/user/status');
+    assert.equal(status.data.handle, 'octo');
+    assert.equal(typeof status.data.generatedPassword, 'string');
+    assert.notEqual(status.data.generatedPassword, created.data.generatedPassword);
+});
+
+test('补交凭证的失败按 reason 映射状态码：暂存数据已失效 400、邀请码无效 400、没有开放的服务器 503', async () => {
+    const session = await untilCredentialsPage({ REQUIRE_INVITE_CODE: 'true' });
+
+    const expired = await app.newSession().post('/oauth/invite', { inviteCode: 'ANYTHING' });
+    assert.equal(expired.status, 400);
+    assert.equal(expired.data.message, '会话已过期，请重新登录');
+
+    const badInvite = await session.post('/oauth/invite', { inviteCode: 'NOSUCHCODE' });
+    assert.equal(badInvite.status, 400);
+    assert.equal(badInvite.data.message, '邀请码不存在');
+
+    const admin = await loginAsAdmin(app);
+    const [server] = (await admin.get('/api/admin/servers')).data.servers;
+    assert.equal((await admin.put(`/api/admin/servers/${server.id}`, { registrationPaused: true })).status, 200);
+    const noServer = await session.post('/oauth/invite', { inviteCode: 'NOSUCHCODE' });
+    assert.equal(noServer.status, 503);
+    for (const res of [expired, badInvite, noServer]) {
+        assert.equal(res.data.success, false);
+    }
 });
