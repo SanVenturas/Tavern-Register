@@ -27,7 +27,7 @@ export const FailureReason = Object.freeze({
     /** 会话里暂存的补交凭证数据没有了（过期或升级前的旧数据） */
     CREDENTIALS_SUBMISSION_EXPIRED: 'credentials_submission_expired',
     // ---- 选服 ----
-    ALREADY_ACTIVE: 'already_active',
+    ALREADY_PROVISIONED: 'already_provisioned',
     /** 服务器不存在或已停用 */
     SERVER_UNAVAILABLE: 'server_unavailable',
     SERVER_REGISTRATION_PAUSED: 'server_registration_paused',
@@ -257,13 +257,13 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         if (tooLong) {
             return tooLong;
         }
-        const proof = normalizeCredentials(fields);
-        if (!proof.ok) {
-            return proof;
+        const normalizedCredentials = normalizeCredentials(fields);
+        if (!normalizedCredentials.ok) {
+            return normalizedCredentials;
         }
         return {
             ok: true,
-            input: { handle: normalizeHandle(raw.handle), name: raw.name, password: raw.password, ...proof.credentials },
+            input: { handle: normalizeHandle(raw.handle), name: raw.name, password: raw.password, ...normalizedCredentials.credentials },
         };
     }
 
@@ -417,7 +417,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
                 return failure(FailureReason.INVALID_INPUT, '请选择一个服务器');
             }
             if (account.registrationStatus === 'active') {
-                return failure(FailureReason.ALREADY_ACTIVE, '该用户已激活');
+                return failure(FailureReason.ALREADY_PROVISIONED, '该用户已激活');
             }
             const server = dataStore.getServerById(serverId);
             if (!server || !server.isActive) {

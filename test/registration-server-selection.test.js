@@ -117,7 +117,7 @@ test('已开通的账号再次选服返回账号已开通，不会在第二台�
     });
 
     assert.equal(again.ok, false);
-    assert.equal(again.reason, FailureReason.ALREADY_ACTIVE);
+    assert.equal(again.reason, FailureReason.ALREADY_PROVISIONED);
     assert.equal(again.message, '该用户已激活');
     assert.equal(sillyTavern.callsTo('registerUser').length, 1);
     assert.equal(dataStore.getUserByHandle('alice').serverId, server.id);

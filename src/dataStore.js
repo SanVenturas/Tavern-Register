@@ -136,7 +136,7 @@ export class DataStore {
     }
 
     /**
-     * 按记录 id 删除一条用户记录（用于撤销刚建的档，不会误删同名的其他记录）
+     * 按记录 id 删除一个账号（用于撤销刚建的档，不会误删同名的其他记录）
      */
     deleteUserById(id) {
         const users = readJsonFile(this.usersFile, []);

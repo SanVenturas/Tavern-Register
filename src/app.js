@@ -42,7 +42,7 @@ const REGISTRATION_FAILURE_STATUS = {
     // ---- 第三方身份 ----
     [FailureReason.CREDENTIALS_SUBMISSION_EXPIRED]: 400,
     // ---- 选服 ----
-    [FailureReason.ALREADY_ACTIVE]: 400,
+    [FailureReason.ALREADY_PROVISIONED]: 400,
     [FailureReason.SERVER_UNAVAILABLE]: 404,
     [FailureReason.SERVER_REGISTRATION_PAUSED]: 403,
     [FailureReason.NEEDS_PASSWORD]: 409,
@@ -321,7 +321,7 @@ export function createApp({
     app.use(express.json());
     app.use(express.urlencoded({ extended: false }));
 
-    // 会话配置（用于存储 OAuth state 和 pending 用户）
+    // 会话配置（用于暂存第三方登录握手、补交凭证数据和选服要用的明文密码）
     app.use(session({
         secret: config.sessionSecret,
         resave: false,
@@ -532,7 +532,7 @@ export function createApp({
         }
 
         req.accountSession.switchAccount(user.handle);
-        // 还没选服的用户：暂存刚验证过的明文密码，选服时用它远程注册
+        // 待选服的账号：暂存刚验证过的明文密码，选服时用它在服务器上开号
         if (user.registrationStatus !== 'active') {
             req.accountSession.stashPassword(user.handle, password);
         }
@@ -583,19 +583,19 @@ export function createApp({
         try {
             const handle = req.accountSession.currentAccount();
             const user = handle ? dataStore.getUserByHandle(handle) : null;
-            const isRegistered = user && user.registrationStatus === 'active';
+            const isProvisioned = user && user.registrationStatus === 'active';
 
             const allUsers = dataStore.getUsers();
             const allServers = dataStore.getActiveServers();
 
-            // 对于已注册用户，显示所有服务器（包括暂停注册的），但标记暂停状态
-            // 对于未注册用户，只显示未暂停注册的服务器
-            const filteredServers = isRegistered 
-                ? allServers  // 已注册用户可以看到所有服务器
-                : allServers.filter(s => !s.registrationPaused);  // 未注册用户只能看到未暂停的服务器
+            // 已开通的账号看得到所有服务器（包括暂停注册的），并标记暂停状态；
+            // 待选服的账号（或没有当前账号）只看得到没暂停注册的服务器
+            const filteredServers = isProvisioned
+                ? allServers
+                : allServers.filter(s => !s.registrationPaused);
 
             const servers = filteredServers.map(s => {
-                // 兼容旧数据：旧用户记录里的 serverId 或 server.id 可能是字符串
+                // 兼容旧数据：旧账号记录里的 serverId 或 server.id 可能是字符串
                 const serverNumericId = Number(s.id);
                 const registeredUserCount = allUsers.filter(u => {
                     if (u.serverId == null) return false;
@@ -964,7 +964,7 @@ export function createApp({
         }
     });
 
-    // OAuth 邀请码验证页面
+    // 补交凭证页
     app.get('/oauth/invite', (req, res) => {
         if (!req.accountSession.credentialsSubmission()) {
             return res.redirect('/');

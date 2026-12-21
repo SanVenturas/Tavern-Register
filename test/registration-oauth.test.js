@@ -211,7 +211,7 @@ test('第三方身份建档：同一个用户名被多个第三方身份使用�
     assert.deepEqual(handles, ['frank', 'frank-2', 'frank-3']);
 });
 
-test('第三方身份按提供商 + 提供商用户 ID 认人：不同提供商下同一个 ID 是不同的账号', () => {
+test('第三方身份由提供商 + 提供商用户 ID 组成：不同提供商下同一个 ID 是不同的第三方身份，对应不同的账号', () => {
     const { registration } = setup();
 
     const discord = registration.enterWithThirdPartyIdentity(identity({ provider: 'discord', oauthId: '4004', username: 'dave' }), IP);

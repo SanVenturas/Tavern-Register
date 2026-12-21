@@ -82,7 +82,7 @@ export function createAccountSession(session) {
 
         /**
          * 取出暂存的补交凭证数据，没有时返回 null。取出不会清掉它，用户可以改了凭证再提交。
-         * 升级前暂存的数据没有提供商用户 ID，无法认人，视为已失效并丢掉。
+         * 升级前暂存的数据没有提供商用户 ID，凑不成第三方身份，视为已失效并丢掉。
          */
         credentialsSubmission() {
             const data = session[CREDENTIALS_SUBMISSION];
