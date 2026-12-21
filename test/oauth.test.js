@@ -143,3 +143,35 @@ test('补交凭证的失败按 reason 映射状态码：暂存数据已失效 40
         assert.equal(res.data.success, false);
     }
 });
+
+test('OAuth 回调的 state 对不上或没有授权码时，会话里第三方登录的临时状态全部清掉，包括暂存的补交凭证数据', async () => {
+    const badStateSession = await untilCredentialsPage();
+    await badStateSession.get('/oauth/auth/github');
+    const badState = await badStateSession.get('/oauth/callback/github?code=fake-code&state=wrong');
+    assert.equal(badState.status, 400);
+    assert.equal((await badStateSession.get('/oauth/invite')).headers.get('location'), '/');
+
+    const noCodeSession = (await oauthLogin(app, 'github', OCTO)).session;
+    assert.equal((await noCodeSession.get('/oauth/invite')).status, 200);
+    const auth = await noCodeSession.get('/oauth/auth/github');
+    const state = new URL(auth.headers.get('location')).searchParams.get('state');
+    const noCode = await noCodeSession.get(`/oauth/callback/github?state=${state}`);
+    assert.equal(noCode.status, 400);
+    assert.equal((await noCodeSession.get('/oauth/invite')).headers.get('location'), '/');
+});
+
+test('停在补交凭证页后重走第三方登录，回调直接登录或返回错误页时，丢掉之前暂存的补交凭证数据', async () => {
+    const signedIn = await untilCredentialsPage();
+    await submitEmail((await oauthLogin(app, 'github', OCTO)).session);
+    const again = await oauthLogin(app, 'github', OCTO, signedIn);
+    assert.equal(again.callback.headers.get('location'), '/select-server');
+    assert.equal((await signedIn.get('/oauth/invite')).headers.get('location'), '/');
+
+    const failed = (await oauthLogin(app, 'github', { id: '7', username: 'mona', displayName: 'Mona' })).session;
+    const admin = await loginAsAdmin(app);
+    const [server] = (await admin.get('/api/admin/servers')).data.servers;
+    assert.equal((await admin.put(`/api/admin/servers/${server.id}`, { registrationPaused: true })).status, 200);
+    const failedAgain = await oauthLogin(app, 'github', { id: '7', username: 'mona', displayName: 'Mona' }, failed);
+    assert.equal(failedAgain.callback.status, 503);
+    assert.equal((await failed.get('/oauth/invite')).headers.get('location'), '/');
+});

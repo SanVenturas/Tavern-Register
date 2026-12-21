@@ -897,8 +897,10 @@ export function createApp({
         const { provider } = req.params;
         const { code, state } = req.query;
 
-        // 验证并消费握手：无论成败，这次握手都作废
+        // 验证并消费握手：无论成败，这次握手都作废。之前暂存的补交凭证数据也一并丢掉：
+        // 这次回调要么失败，要么直接登录、建档，要么重新暂存一份
         const handshake = req.accountSession.consumeOAuthHandshake(state);
+        req.accountSession.clearOAuthState();
         if (!handshake) {
             return res.status(400).send(`
                 <html>
