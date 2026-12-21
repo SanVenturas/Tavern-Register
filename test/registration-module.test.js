@@ -1,69 +1,20 @@
-import { test, beforeEach, afterEach, mock } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
 import { createRegistration, FailureReason } from '../src/registration.js';
-import { DataStore } from '../src/dataStore.js';
-import { InviteCodeService } from '../src/inviteCodeService.js';
-import { loadConfig } from '../src/config.js';
 import { verifyPassword } from '../src/passwords.js';
 import { createFakeClock, createFakeEmailService, createFakeSillyTavern } from './helpers/fakes.js';
+import {
+    createInviteCode,
+    EMAIL_ONLY,
+    INVITE_ONLY,
+    IP,
+    OTHER_IP,
+    usedCountOf,
+    useRegistrationModule,
+} from './helpers/registrationModule.js';
 
-const IP = '203.0.113.5';
-const OTHER_IP = '203.0.113.6';
-
-let dataDir;
-let auditLines;
-
-beforeEach(() => {
-    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-registration-'));
-    // 审计日志直接写控制台：收集起来供断言，同时不让中文日志混进 node --test 的 stdout 结果通道
-    auditLines = [];
-    mock.method(console, 'info', (line) => auditLines.push(line));
-});
-
-afterEach(() => {
-    mock.restoreAll();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-});
-
-/**
- * 用临时目录里的数据存储和现有的 fake 组装一个注册 module。
- * env：额外的配置项（例如 REQUIRE_INVITE_CODE）。
- */
-function setup({ env = {}, servers = [{}] } = {}) {
-    const config = loadConfig({
-        ADMIN_PANEL_PASSWORD: 'test-admin-password',
-        SESSION_SECRET: 'test-session-secret',
-        DATA_DIR: dataDir,
-        ...env,
-    });
-    const clock = createFakeClock();
-    const dataStore = new DataStore(dataDir, clock);
-    const inviteCodeService = new InviteCodeService(dataStore);
-    const emailService = createFakeEmailService();
-    const sillyTavern = createFakeSillyTavern();
-    for (const server of servers) {
-        dataStore.addServer({
-            name: 'Test Server',
-            url: 'http://sillytavern.test:8000',
-            admin_username: 'st-admin',
-            admin_password: 'st-admin-password',
-            ...server,
-        });
-    }
-    const registration = createRegistration({
-        dataStore,
-        inviteCodeService,
-        emailService,
-        createSillyTavernClient: sillyTavern.factory,
-        clock,
-        config,
-    });
-    return { registration, dataStore, inviteCodeService, emailService, clock, config };
-}
+const { setup, auditLines } = useRegistrationModule();
 
 test('手动建档：账号处于待选服，返回要暂存的明文密码，本地只保存哈希', () => {
     const { registration, dataStore } = setup();
@@ -168,11 +119,7 @@ test('没有开放注册的服务器时返回没有开放的服务器：没有�
         [{ isActive: false }],
     ];
     for (const servers of scenarios) {
-        const { registration, dataStore } = setup({ servers: [] });
-        for (const server of servers) {
-            const { id } = dataStore.addServer({ name: 's', url: 'http://st.test', admin_username: 'a', admin_password: 'b' });
-            dataStore.updateServer(id, server);
-        }
+        const { registration, dataStore } = setup({ servers });
 
         const result = registration.registerManually({ handle: 'alice', name: 'Alice' }, IP);
 
@@ -180,8 +127,6 @@ test('没有开放注册的服务器时返回没有开放的服务器：没有�
         assert.equal(result.reason, FailureReason.NO_OPEN_SERVER);
         assert.equal(result.message, '暂无可用服务器，请稍后再试');
         assert.deepEqual(dataStore.getUsers(), []);
-        fs.rmSync(dataDir, { recursive: true, force: true });
-        dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-registration-'));
     }
 });
 
@@ -251,18 +196,6 @@ test('闸门顺序：同时触发多道时报最靠前的那一道（服务器 �
     assert.equal(all.reason, FailureReason.NO_OPEN_SERVER);
 });
 
-/** 生成一个邀请码，返回码本身 */
-function createInviteCode(inviteCodeService, options = {}) {
-    const [{ code }] = inviteCodeService.createInviteCodes({ count: 1, maxUses: 1, ...options });
-    return code;
-}
-
-function usedCountOf(dataStore, code) {
-    return dataStore.getInviteCodes().find(c => c.code === code).usedCount;
-}
-
-const INVITE_ONLY = { REQUIRE_INVITE_CODE: 'true' };
-const EMAIL_ONLY = { REQUIRE_EMAIL_VERIFICATION: 'true' };
 const INVITE_AND_EMAIL = { ...INVITE_ONLY, ...EMAIL_ONLY };
 
 test('用有效邀请码建档：邀请码转大写后保存在账号上，已用次数加 1', () => {
@@ -435,7 +368,7 @@ test('邮箱验证码错误导致建档失败时，邀请码不扣次数', async
 });
 
 test('邀请码在校验通过后、扣减之前被别的请求用完时，返回邀请码扣减失败并撤销刚建的档', () => {
-    const { registration, dataStore, inviteCodeService } = setup({ env: INVITE_ONLY });
+    const { registration, dataStore, inviteCodeService, config } = setup({ env: INVITE_ONLY });
     const code = createInviteCode(inviteCodeService, { maxUses: 1 });
     // 模拟并发：另一个请求恰好在这次校验之后、扣减之前用掉了最后一次
     const racingInviteCodes = {
@@ -452,9 +385,7 @@ test('邀请码在校验通过后、扣减之前被别的请求用完时，返�
         emailService: createFakeEmailService(),
         createSillyTavernClient: createFakeSillyTavern().factory,
         clock: createFakeClock(),
-        config: loadConfig({
-            ADMIN_PANEL_PASSWORD: 'test-admin-password', SESSION_SECRET: 's', DATA_DIR: dataDir, ...INVITE_ONLY,
-        }),
+        config,
     });
 
     const result = racing.registerManually({ handle: 'alice', name: 'Alice', inviteCode: code }, IP);

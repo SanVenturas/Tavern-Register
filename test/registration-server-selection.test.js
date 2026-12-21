@@ -1,58 +1,17 @@
-import { test, beforeEach, afterEach, mock } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
-import { createRegistration, FailureReason } from '../src/registration.js';
-import { DataStore } from '../src/dataStore.js';
-import { InviteCodeService } from '../src/inviteCodeService.js';
-import { loadConfig } from '../src/config.js';
+import { FailureReason } from '../src/registration.js';
 import { oauthFields } from '../src/oauthIdentity.js';
 import { hashPassword, verifyPassword } from '../src/passwords.js';
-import { createFakeClock, createFakeEmailService, createFakeSillyTavern } from './helpers/fakes.js';
+import { addServer, IP, useRegistrationModule } from './helpers/registrationModule.js';
 
-const IP = '203.0.113.5';
+const registrationModule = useRegistrationModule();
 
-let dataDir;
-
-beforeEach(() => {
-    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-register-server-selection-'));
-    // 建档审计日志、开号失败日志不混进测试输出
-    mock.method(console, 'info', () => {});
-    mock.method(console, 'error', () => {});
-});
-
-afterEach(() => {
-    mock.restoreAll();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-});
-
-/** 用临时目录里的数据存储和现有的 fake 组装一个注册 module，预先放一台开放注册的服务器 */
+/** 组装一个注册 module，预先放一台开放注册的服务器 */
 function setup() {
-    const config = loadConfig({
-        ADMIN_PANEL_PASSWORD: 'test-admin-password',
-        SESSION_SECRET: 'test-session-secret',
-        DATA_DIR: dataDir,
-    });
-    const clock = createFakeClock();
-    const dataStore = new DataStore(dataDir, clock);
-    const sillyTavern = createFakeSillyTavern();
-    const server = addServer(dataStore, { url: 'http://st-one.test:8000' });
-    const registration = createRegistration({
-        dataStore,
-        inviteCodeService: new InviteCodeService(dataStore),
-        emailService: createFakeEmailService(),
-        createSillyTavernClient: sillyTavern.factory,
-        clock,
-        config,
-    });
-    return { registration, dataStore, sillyTavern, server };
-}
-
-function addServer(dataStore, { url = 'http://st-two.test:8000', ...updates } = {}) {
-    const { id } = dataStore.addServer({ name: 'Test Server', url, admin_username: 'st-admin', admin_password: 'st-admin-password' });
-    return dataStore.updateServer(id, updates);
+    const context = registrationModule.setup({ servers: [{ url: 'http://st-one.test:8000' }] });
+    return { ...context, server: context.servers[0] };
 }
 
 /** 手动建档一个待选服账号 */
@@ -108,7 +67,7 @@ test('服务器开号失败时返回开号失败并附上 SillyTavern 给的原�
 
 test('已开通的账号再次选服返回账号已开通，不会在第二台服务器上再开一个号', async () => {
     const { registration, dataStore, sillyTavern, server } = setup();
-    const other = addServer(dataStore);
+    const other = addServer(dataStore, { url: 'http://st-two.test:8000' });
     const account = registerManually(registration);
     assert.equal((await registration.selectServer({ account, serverId: server.id, stashedPassword: 'alice-password' })).ok, true);
 
