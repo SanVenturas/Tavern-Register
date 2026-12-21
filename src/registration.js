@@ -238,6 +238,29 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             console.info(`[注册审计] 时间 ${new Date(clock.now()).toISOString()}，IP ${ip}，用户名 ${account.handle}，邮箱 ${account.email || '无'}，本地创建成功，等待选服`);
             return { ok: true, account, password, passwordGenerated };
         },
+
+        /**
+         * 过渡用：还没迁到本 module 的第三方身份入口（OAuth 回调、补交凭证）借用的闸门。
+         * 那两个入口迁成本 module 的操作后删除，届时对外只剩具名操作。
+         */
+        gates: {
+            checkOpenServer,
+            checkIpQuota,
+            /**
+             * 整理注册凭证字段并跑闸门 4–5。
+             * @returns {{ ok: true, inviteCode: string | null, email: string | null } | { ok: false, reason: string, message: string }}
+             */
+            checkCredentials(fields) {
+                const normalized = normalizeCredentials(fields ?? {});
+                if (!normalized.ok) {
+                    return normalized;
+                }
+                const { credentials } = normalized;
+                const blocked = checkInviteCode(credentials) ?? checkEmail(credentials);
+                return blocked ?? { ok: true, inviteCode: credentials.inviteCode, email: credentials.email };
+            },
+            createAccount,
+        },
     };
 }
 

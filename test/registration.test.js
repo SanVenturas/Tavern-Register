@@ -82,3 +82,14 @@ test('绑定服务器后，账号建到 SillyTavern 上并返回登录地址', a
     assert.equal(status.data.registrationStatus, 'active');
     assert.equal(status.data.serverId, server.id);
 });
+
+test('输入超长时返回 400 和提示，而不是 500', async () => {
+    await addServer(app);
+    const user = app.newSession();
+
+    const res = await user.post('/register', { handle: 'alice', name: 'Alice', password: 'x'.repeat(129) });
+
+    assert.equal(res.status, 400);
+    assert.equal(res.data.success, false);
+    assert.equal(res.data.message, '密码过长（最多 128 个字符）');
+});

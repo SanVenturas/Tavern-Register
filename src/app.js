@@ -11,7 +11,7 @@ import {
     normalizeHandle,
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
-import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
+import { findOrLinkOAuthUser, isOAuthUser, oauthFields } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
@@ -23,9 +23,23 @@ import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
 import { createAccountSession } from './accountSession.js';
+import { createRegistration, FailureReason } from './registration.js';
 import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** 注册 module 的业务失败原因对应的 HTTP 状态码 */
+const REGISTRATION_FAILURE_STATUS = {
+    [FailureReason.INVALID_INPUT]: 400,
+    [FailureReason.NO_OPEN_SERVER]: 503,
+    [FailureReason.IP_LIMIT_REACHED]: 403,
+    [FailureReason.HANDLE_TAKEN]: 409,
+    [FailureReason.INVALID_INVITE_CODE]: 400,
+    [FailureReason.INVALID_EMAIL]: 400,
+    [FailureReason.EMAIL_TAKEN]: 409,
+    [FailureReason.WRONG_EMAIL_CODE]: 400,
+    [FailureReason.INVITE_CODE_CONSUME_FAILED]: 400,
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,107 +121,38 @@ export function createApp({
     }
     const inviteCodeService = new InviteCodeService(dataStore);
 
-    /**
-     * 校验注册请求里的邀请码（只校验，不扣次数）。
-     * 未开启邀请码时忽略用户提交的内容，返回 code 为 null，不会被保存。
-     * @returns {{ code: string | null } | { error: string }}
-     */
-    function checkSubmittedInviteCode(inviteCode) {
-        if (!config.requireInviteCode) {
-            return { code: null };
-        }
-        if (!inviteCode || typeof inviteCode !== 'string' || !inviteCode.trim()) {
-            return { error: '邀请码不能为空' };
-        }
-        const code = inviteCode.trim().toUpperCase();
-        const check = inviteCodeService.validate(code);
-        if (!check.valid) {
-            return { error: check.message };
-        }
-        return { code };
-    }
-
-    const IP_LIMIT_MESSAGE = '您的 IP 地址已注册过账号，每个 IP 只能注册一次';
-
-    /** 开启 IP 限制时，该 IP 是否已经用掉了注册名额（还没选服的账号也算） */
-    function ipLimitReached(clientIp) {
-        return config.enableIpLimit && dataStore.hasIpRegistered(clientIp);
-    }
+    const registration = createRegistration({
+        dataStore,
+        inviteCodeService,
+        emailService,
+        createSillyTavernClient,
+        clock,
+        config,
+    });
 
     /**
-     * 校验注册请求里的邮箱和验证码。未开启邮箱验证时返回 email 为 null。
-     * @returns {{ email: string | null } | { status: number, message: string }}
-     */
-    function checkSubmittedEmail(email, emailCode) {
-        if (!config.requireEmailVerification) {
-            return { email: null };
-        }
-        if (!email || typeof email !== 'string' || !email.trim()) {
-            return { status: 400, message: '邮箱地址不能为空' };
-        }
-        if (!EMAIL_PATTERN.test(email.trim())) {
-            return { status: 400, message: '邮箱格式不正确' };
-        }
-        if (dataStore.isEmailUsed(email)) {
-            return { status: 409, message: '该邮箱已被注册，请使用其他邮箱或直接登录' };
-        }
-        if (!emailCode || typeof emailCode !== 'string' || !emailCode.trim()) {
-            return { status: 400, message: '邮箱验证码不能为空' };
-        }
-        const verification = emailService.verifyCode(email.trim(), emailCode.trim());
-        if (!verification.valid) {
-            return { status: 400, message: verification.message || '验证码无效' };
-        }
-        return { email: email.trim().toLowerCase() };
-    }
-
-    /**
-     * 校验注册需要的邀请码和邮箱验证码。邀请码只校验、不扣次数，并且放在邮箱验证码之前，
-     * 避免邀请码无效时白白消耗验证码。
-     * @returns {{ inviteCode: string | null, email: string | null } | { status: number, message: string }}
-     */
-    function checkRegistrationProof({ inviteCode, email, emailCode }) {
-        const invite = checkSubmittedInviteCode(inviteCode);
-        if (invite.error) {
-            return { status: 400, message: invite.error };
-        }
-        const verified = checkSubmittedEmail(email, emailCode);
-        if (verified.status) {
-            return verified;
-        }
-        return { inviteCode: invite.code, email: verified.email };
-    }
-
-    /**
-     * 本地建档（等待选服），建档成功后再原子地扣减邀请码；扣减时邀请码已不可用（例如被并发请求用完），
-     * 撤销刚建的档并返回原因。成功时把会话切换到这个待选服账号，并暂存明文密码用于选服。
-     * 本地只保存密码的哈希。
-     * @param {object} userInfo 用户记录（不含 password 和 registrationStatus）
+     * 只给还没迁到注册 module 的第三方身份入口（OAuth 回调、补交凭证）用，那两个入口迁移后删除。
+     * 本地建档（等待选服），成功时把会话切换到这个待选服账号，并暂存明文密码用于选服。
+     * @param {object} userInfo 账号记录（不含 password 和 registrationStatus）
      * @param {string} password 明文密码
      * @param {{ showOnSelectServer?: boolean }} [options] 见会话 module 的 stashPassword
-     * @returns {{ user: object } | { error: string }}
+     * @returns {{ ok: true, account: object } | { ok: false, reason: string, message: string }}
      */
     function startPendingRegistration(req, userInfo, password, options) {
-        const user = dataStore.recordUser({
-            ...userInfo,
-            password: hashPassword(password),
-            registrationStatus: 'pending_selection',
-        });
-        if (userInfo.inviteCode) {
-            const consumed = inviteCodeService.consume(userInfo.inviteCode, user.handle);
-            if (!consumed.valid) {
-                dataStore.deleteUserById(user.id);
-                return { error: consumed.message };
-            }
+        const created = registration.gates.createAccount(userInfo, password);
+        if (created.ok) {
+            req.accountSession.switchAccount(created.account.handle);
+            req.accountSession.stashPassword(created.account.handle, password, options);
         }
-        req.accountSession.switchAccount(user.handle);
-        req.accountSession.stashPassword(user.handle, password, options);
-        return { user };
+        return created;
     }
 
-    /** 是否还有开放注册的服务器 */
-    function hasOpenServer() {
-        return dataStore.getActiveServers().some(s => !s.registrationPaused);
+    /** 注册 module 的业务失败映射成 JSON 响应，状态码按 reason 查表 */
+    function sendRegistrationFailure(res, failure) {
+        res.status(REGISTRATION_FAILURE_STATUS[failure.reason] ?? 500).json({
+            success: false,
+            message: failure.message,
+        });
     }
 
     const adminLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
@@ -585,83 +530,29 @@ export function createApp({
         res.sendFile(selectServerHtmlPath);
     });
 
-    app.post('/register', async (req, res) => {
+    app.post('/register', (req, res) => {
         try {
-            const { handle, name, password, inviteCode, email, emailCode } = sanitizeInput(req.body ?? {});
-
-            // 标准化用户名
-            const normalizedHandle = normalizeHandle(handle);
-
-            // 获取客户端 IP
-            const clientIp = getClientIp(req);
-
-            // 检查是否有可用服务器
-            if (!hasOpenServer()) {
-                return res.status(503).json({
-                    success: false,
-                    message: '暂无可用服务器，请稍后再试',
-                });
+            const result = registration.registerManually(req.body ?? {}, getClientIp(req));
+            if (!result.ok) {
+                return sendRegistrationFailure(res, result);
             }
-
-            // IP 注册限制检查
-            if (ipLimitReached(clientIp)) {
-                return res.status(403).json({
-                    success: false,
-                    message: IP_LIMIT_MESSAGE,
-                });
-            }
-
-            // 本地重复检查 - 提供更友好的提示
-            const existingUser = dataStore.getUserByHandle(normalizedHandle);
-            if (existingUser) {
-                const methodText = existingUser.registrationMethod === 'manual' 
-                    ? '手动注册' 
-                    : isOAuthUser(existingUser)
-                        ? `${oauthProviderOf(existingUser).toUpperCase()} 一键注册`
-                        : '其他方式';
-
-                return res.status(409).json({
-                    success: false,
-                    message: `该用户名已被注册（注册方式：${methodText}，注册时间：${new Date(existingUser.registeredAt).toLocaleString('zh-CN')}）`,
-                });
-            }
-
-            const proof = checkRegistrationProof({ inviteCode, email, emailCode });
-            if (proof.status) {
-                return res.status(proof.status).json({ success: false, message: proof.message });
-            }
-
-            // 没有提供密码时由系统生成随机密码，只在本次响应里返回一次
-            const generatedPassword = password ? null : generatePassword();
-            const recorded = startPendingRegistration(req, {
-                handle: normalizedHandle,
-                name: name.trim(),
-                ip: clientIp,
-                email: proof.email,
-                inviteCode: proof.inviteCode,
-                registrationMethod: 'manual',
-            }, password || generatedPassword);
-            if (recorded.error) {
-                return res.status(400).json({ success: false, message: recorded.error });
-            }
-            const newUser = recorded.user;
-
-            const timestamp = new Date().toISOString();
-            console.info(`[注册审计] 时间 ${timestamp}，IP ${clientIp}，用户名 ${newUser.handle}，邮箱 ${proof.email || '无'}，本地创建成功，等待选服`);
+            const { account, password, passwordGenerated } = result;
+            req.accountSession.switchAccount(account.handle);
+            req.accountSession.stashPassword(account.handle, password);
 
             res.status(201).json({
                 success: true,
-                handle: newUser.handle,
-                ...(generatedPassword ? { generatedPassword } : {}),
+                handle: account.handle,
+                // 系统生成的密码只在这次响应里返回一次
+                ...(passwordGenerated ? { generatedPassword: password } : {}),
                 redirectUrl: '/select-server',
                 message: '账号创建成功，请选择服务器',
             });
         } catch (error) {
-            const status = deriveStatus(error);
             console.error('注册请求失败：', error);
-            res.status(status).json({
+            res.status(500).json({
                 success: false,
-                message: error.message ?? '发生未知错误，请稍后再试。',
+                message: '发生未知错误，请稍后再试。',
             });
         }
     });
@@ -1107,7 +998,7 @@ export function createApp({
             }
 
             // 检查是否有可用服务器
-            if (!hasOpenServer()) {
+            if (registration.gates.checkOpenServer()) {
                 return res.status(503).send(`
                     <html>
                         <head><title>暂无可用服务器</title></head>
@@ -1121,13 +1012,14 @@ export function createApp({
             }
 
             // IP 注册限制检查（新用户才检查）
-            if (ipLimitReached(clientIp)) {
+            const ipQuota = registration.gates.checkIpQuota(clientIp);
+            if (ipQuota) {
                 return res.status(403).send(`
                     <html>
                         <head><title>注册限制</title></head>
                         <body style="font-family: sans-serif; text-align: center; padding: 50px;">
                             <h1>⚠️ 注册受限</h1>
-                            <p>${IP_LIMIT_MESSAGE}。</p>
+                            <p>${ipQuota.message}。</p>
                             <a href="/login" style="color: #667eea;">返回登录</a>
                         </body>
                     </html>
@@ -1150,7 +1042,7 @@ export function createApp({
             }
 
             // 创建新用户 (本地)，由系统生成随机密码。回调是重定向，密码由选服页展示一次
-            const { user: newUser } = startPendingRegistration(req, {
+            const { account: newUser } = startPendingRegistration(req, {
                 handle,
                 name: displayName,
                 ip: clientIp,
@@ -1221,25 +1113,21 @@ export function createApp({
 
         // 回调时检查过 IP，但同一 IP 可能有多个第三方账号同时停在验证页，建档前重新检查
         const clientIp = submission.ip || getClientIp(req);
-        if (ipLimitReached(clientIp)) {
+        const ipQuota = registration.gates.checkIpQuota(clientIp);
+        if (ipQuota) {
             req.accountSession.clearOAuthState();
-            return res.status(403).json({
-                success: false,
-                message: IP_LIMIT_MESSAGE,
-            });
+            return sendRegistrationFailure(res, ipQuota);
         }
 
         // 检查是否有可用服务器（放在邮箱验证码之前，避免白白消耗验证码）
-        if (!hasOpenServer()) {
-            return res.status(503).json({
-                success: false,
-                message: '暂无可用服务器，请稍后再试',
-            });
+        const noOpenServer = registration.gates.checkOpenServer();
+        if (noOpenServer) {
+            return sendRegistrationFailure(res, noOpenServer);
         }
 
-        const proof = checkRegistrationProof(req.body ?? {});
-        if (proof.status) {
-            return res.status(proof.status).json({ success: false, message: proof.message });
+        const proof = registration.gates.checkCredentials(req.body ?? {});
+        if (!proof.ok) {
+            return sendRegistrationFailure(res, proof);
         }
 
         try {
@@ -1253,10 +1141,10 @@ export function createApp({
                 inviteCode: proof.inviteCode,
                 ...oauthFields(provider, oauthId),
             }, generatedPassword);
-            if (recorded.error) {
-                return res.status(400).json({ success: false, message: recorded.error });
+            if (!recorded.ok) {
+                return sendRegistrationFailure(res, recorded);
             }
-            const newUser = recorded.user;
+            const newUser = recorded.account;
 
             const timestamp = new Date().toISOString();
             console.info(`[OAuth注册审计] 时间 ${timestamp}，IP ${clientIp}，提供商 ${provider}，用户名 ${newUser.handle}，邮箱 ${proof.email || '无'}，邀请码 ${proof.inviteCode || '无'}`);
@@ -1979,82 +1867,4 @@ export function createApp({
     };
 
     return app;
-}
-
-function sanitizeInput(payload) {
-    const handle = typeof payload.handle === 'string' ? payload.handle.trim() : '';
-    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
-    const password = typeof payload.password === 'string' ? payload.password.trim() : '';
-    const inviteCode = typeof payload.inviteCode === 'string' ? payload.inviteCode.trim() : '';
-    const email = typeof payload.email === 'string' ? payload.email.trim() : '';
-    const emailCode = typeof payload.emailCode === 'string' ? payload.emailCode.trim() : '';
-
-    if (!handle) {
-        throw new Error('用户标识不能为空');
-    }
-
-    if (!name) {
-        throw new Error('显示名称不能为空');
-    }
-
-    if (handle.length > 64) {
-        throw new Error('用户标识过长（最多 64 个字符）');
-    }
-
-    if (name.length > 64) {
-        throw new Error('显示名称过长（最多 64 个字符）');
-    }
-
-    // 密码可以为空（将由系统生成随机密码）
-    if (password && password.length > 128) {
-        throw new Error('密码过长（最多 128 个字符）');
-    }
-
-    // 邀请码可以为空（如果未启用邀请码功能）
-    if (inviteCode && inviteCode.length > 32) {
-        throw new Error('邀请码过长（最多 32 个字符）');
-    }
-
-    // 邮箱验证
-    if (email && email.length > 256) {
-        throw new Error('邮箱地址过长（最多 256 个字符）');
-    }
-
-    // 邮箱验证码
-    if (emailCode && emailCode.length > 10) {
-        throw new Error('验证码格式不正确');
-    }
-
-    return {
-        handle,
-        name,
-        password,
-        inviteCode,
-        email,
-        emailCode,
-    };
-}
-
-function deriveStatus(error) {
-    if (!error?.message) {
-        return 500;
-    }
-
-    if (error.message.includes('必填') || error.message.includes('不能为空') || error.message.includes('Missing required')) {
-        return 400;
-    }
-
-    if (error.message.includes('已存在')) {
-        return 409;
-    }
-
-    if (error.message.includes('管理员登录失败') || error.message.includes('管理员账户')) {
-        return 502;
-    }
-
-    if (error.message.includes('CSRF') || error.message.includes('会话 Cookie')) {
-        return 502;
-    }
-
-    return 500;
 }
