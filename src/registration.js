@@ -10,6 +10,7 @@
 import { normalizeHandle } from './sillyTavernClient.js';
 import { generatePassword, hashPassword } from './passwords.js';
 import { findOrLinkOAuthUser, isOAuthUser, oauthFields, oauthProviderOf } from './oauthIdentity.js';
+import { AccountStatus, isProvisioned } from './accountStatus.js';
 
 /** 业务失败的原因（固定枚举）。路由按它映射状态码，不再匹配报错文案 */
 export const FailureReason = Object.freeze({
@@ -52,7 +53,8 @@ export const EntryOutcome = Object.freeze({
 /** 系统不要求注册凭证时，第三方身份直接建档用的空凭证 */
 const NO_CREDENTIALS = Object.freeze({ inviteCode: null, email: null, emailCode: null });
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** 邮箱格式（建档和发送验证码共用） */
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 各输入字段的长度上限（去掉首尾空格之后） */
 const MAX_LENGTH = {
@@ -196,7 +198,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
         const account = dataStore.recordUser({
             ...record,
             password: hashPassword(password),
-            registrationStatus: 'pending_selection',
+            registrationStatus: AccountStatus.AWAITING_SELECTION,
         });
         if (record.inviteCode) {
             const consumed = inviteCodeService.consume(record.inviteCode, account.handle);
@@ -213,7 +215,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
      * 重新生成一个并更新本地哈希，由调用方暂存并在选服页展示一次。
      */
     function signIn(account) {
-        if (account.registrationStatus === 'active') {
+        if (isProvisioned(account)) {
             return { ok: true, outcome: EntryOutcome.SIGNED_IN, account };
         }
         const password = generatePassword();
@@ -416,7 +418,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             if (!serverId) {
                 return failure(FailureReason.INVALID_INPUT, '请选择一个服务器');
             }
-            if (account.registrationStatus === 'active') {
+            if (isProvisioned(account)) {
                 return failure(FailureReason.ALREADY_PROVISIONED, '该用户已激活');
             }
             const server = dataStore.getServerById(serverId);
@@ -445,7 +447,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             }
             const updated = dataStore.updateUser(account.handle, {
                 serverId: server.id,
-                registrationStatus: 'active',
+                registrationStatus: AccountStatus.PROVISIONED,
                 ...(password.reset ? { password: hashPassword(password.value) } : {}),
             });
             return { ok: true, account: updated, loginUrl: `${server.url}/login` };

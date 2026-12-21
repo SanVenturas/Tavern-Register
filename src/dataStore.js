@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { systemClock } from './clock.js';
 import { hashPassword, isPasswordHash } from './passwords.js';
+import { AccountStatus } from './accountStatus.js';
 
 /**
  * 读取 JSON 文件
@@ -84,7 +85,7 @@ export class DataStore {
             ...userInfo,
             registeredAt: this.nowIso(),
             id: nextId(users),
-            registrationStatus: userInfo.registrationStatus || 'pending_selection',
+            registrationStatus: userInfo.registrationStatus || AccountStatus.AWAITING_SELECTION,
             serverId: userInfo.serverId || null,
         };
         users.push(record);

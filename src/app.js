@@ -23,10 +23,9 @@ import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
 import { createAccountSession } from './accountSession.js';
-import { createRegistration, EntryOutcome, FailureReason } from './registration.js';
+import { createRegistration, EMAIL_PATTERN, EntryOutcome, FailureReason } from './registration.js';
+import { AccountStatus, isProvisioned } from './accountStatus.js';
 import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 注册 module 的业务失败原因对应的 HTTP 状态码 */
 const REGISTRATION_FAILURE_STATUS = {
@@ -533,7 +532,7 @@ export function createApp({
 
         req.accountSession.switchAccount(user.handle);
         // 待选服的账号：暂存刚验证过的明文密码，选服时用它在服务器上开号
-        if (user.registrationStatus !== 'active') {
+        if (!isProvisioned(user)) {
             req.accountSession.stashPassword(user.handle, password);
         }
         res.json({ success: true, redirectUrl: '/select-server' });
@@ -583,14 +582,14 @@ export function createApp({
         try {
             const handle = req.accountSession.currentAccount();
             const user = handle ? dataStore.getUserByHandle(handle) : null;
-            const isProvisioned = user && user.registrationStatus === 'active';
+            const provisioned = isProvisioned(user);
 
             const allUsers = dataStore.getUsers();
             const allServers = dataStore.getActiveServers();
 
             // 已开通的账号看得到所有服务器（包括暂停注册的），并标记暂停状态；
             // 待选服的账号（或没有当前账号）只看得到没暂停注册的服务器
-            const filteredServers = isProvisioned
+            const filteredServers = provisioned
                 ? allServers
                 : allServers.filter(s => !s.registrationPaused);
 
@@ -641,7 +640,7 @@ export function createApp({
         delete safeUser.password;
 
         // OAuth 回调生成的随机密码没有别的展示途径，只在选服页第一次查询时返回一次
-        const generatedPassword = safeUser.registrationStatus !== 'active'
+        const generatedPassword = !isProvisioned(safeUser)
             ? req.accountSession.takePasswordToShow()
             : undefined;
 
@@ -1196,7 +1195,7 @@ export function createApp({
                             dataStore.updateUser(handle, {
                                 name: remote.name || existing.name,
                                 serverId: existing.serverId ?? server.id,
-                                registrationStatus: existing.registrationStatus || 'active',
+                                registrationStatus: existing.registrationStatus || AccountStatus.PROVISIONED,
                                 syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? existing.remoteCreatedAt,
                             });
@@ -1206,7 +1205,7 @@ export function createApp({
                                 handle,
                                 name: remote.name || handle,
                                 registrationMethod: 'synced',
-                                registrationStatus: 'active',
+                                registrationStatus: AccountStatus.PROVISIONED,
                                 serverId: server.id,
                                 syncedAt: new Date(clock.now()).toISOString(),
                                 remoteCreatedAt: remote.created ?? null,
