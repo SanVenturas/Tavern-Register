@@ -223,3 +223,42 @@ test('下载备份时带的用户名不是当前账号，或者没有带，都�
 
     assert.equal(app.sillyTavern.callsTo('downloadBackup').length, 0);
 });
+
+test('第三方登录回调处理到一半时用户退出，回调完成后仍是退出状态', async () => {
+    app = await startTestApp();
+    await addServer(app);
+    const browser = await register('bob');
+    const hold = app.oauth.holdExchange();
+    const entering = oauthLogin(app, 'github', { id: '7', username: 'alice', displayName: 'Alice' }, browser);
+    await hold.started;
+
+    await browser.post('/api/logout');
+    hold.release();
+
+    assert.equal((await entering).callback.status, 400);
+    assert.equal(await currentHandle(browser), null);
+});
+
+test('第三方登录回调处理到一半时又点了一次第三方登录，两次都能完成', async () => {
+    app = await startTestApp();
+    await addServer(app);
+    const browser = app.newSession();
+    const hold = app.oauth.holdExchange();
+    const first = oauthLogin(app, 'github', { id: '7', username: 'alice', displayName: 'Alice' }, browser);
+    await hold.started;
+    const auth = await browser.get('/oauth/auth/github');
+    const state = new URL(auth.headers.get('location')).searchParams.get('state');
+    hold.release();
+
+    assert.equal((await first).callback.headers.get('location'), '/select-server');
+    const second = await browser.get(`/oauth/callback/github?code=c&state=${state}`);
+    assert.equal(second.headers.get('location'), '/select-server');
+});
+
+test('用户状态不让浏览器缓存：退出后按“返回”，不会从缓存里读到上一个账号', async () => {
+    app = await startTestApp();
+    await addServer(app);
+    const browser = await register('alice');
+
+    assert.equal((await browser.get('/api/user/status')).headers.get('cache-control'), 'no-store');
+});

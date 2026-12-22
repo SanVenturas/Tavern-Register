@@ -15,14 +15,16 @@ const REAUTHENTICATE_KEY = 'reauthenticate';
  * 重新读取会话，换掉 req.accountSession。请求中途等待过外部服务、之后还要改会话时，先调用它：
  * express-session 会把请求开始时读到的整个会话存回去，不重新读取的话，期间的退出和换账号都会被撤销。
  * 会话期间已被销毁（后台退出）时，换成一个不会保存的空会话。
+ * @returns {Promise<boolean>} 期间是否退出了：会话已被销毁，或者原来有当前账号、现在没有了
  */
 export function refreshAccountSession(req) {
+    const hadAccount = req.accountSession.currentAccount() !== null;
     return new Promise((resolve) => {
         req.session.reload((error) => {
             // req.session 为空时，express-session 不保存会话，也不下发 Cookie
             if (error) req.session = null;
             req.accountSession = createAccountSession(req.session ?? {});
-            resolve();
+            resolve(!req.session || (hadAccount && req.accountSession.currentAccount() === null));
         });
     });
 }
@@ -35,6 +37,14 @@ export function createAccountSession(session) {
         /** 当前账号的用户名；没有时返回 null。账号是待选服还是已开通，看账号记录本身 */
         currentAccount() {
             return session[ACCOUNT_KEY] ?? null;
+        },
+
+        /**
+         * 请求是不是为当前账号发的：页面要带上它显示的用户名。
+         * 用户在另一个标签页换了账号后，原来的页面还停在上一个账号，不核对就会操作到别人的账号。
+         */
+        isCurrentAccount(handle) {
+            return Boolean(handle) && handle === session[ACCOUNT_KEY];
         },
 
         /** 把会话切换到这个账号（登录、建档、第三方身份进入都走这里） */
@@ -107,6 +117,14 @@ export function createAccountSession(session) {
                 return null;
             }
             return { provider: handshake.provider, baseUrl: handshake.baseUrl };
+        },
+
+        /** 重新读取会话后调用：再次作废这次握手，并丢掉之前的补交凭证数据。期间新开始的握手不动 */
+        discardOAuthHandshake(state) {
+            if (session[HANDSHAKE_KEY]?.state === state) {
+                delete session[HANDSHAKE_KEY];
+            }
+            delete session[CREDENTIALS_SUBMISSION_KEY];
         },
 
         /**

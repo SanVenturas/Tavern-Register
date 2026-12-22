@@ -115,15 +115,15 @@ function switchToEnteredAccount(accountSession, { account, password }) {
     }
 }
 
-/** 当前账号和页面显示的不一致时的提示 */
-const ACCOUNT_CHANGED_MESSAGE = '登录的账号已经变了，请刷新页面';
-
-/**
- * 请求是不是为当前账号发的：页面要带上它显示的用户名。
- * 用户在另一个标签页换了账号后，原来的页面还停在上一个账号，不核对就会操作到别人的账号。
- */
-function isForCurrentAccount(req) {
-    return req.body?.handle === req.accountSession.currentAccount();
+/** 选服和备份的请求必须是为当前账号发的。不是时返回状态码、日志用的原因和提示；没有问题时返回 null */
+function accountProblem(req) {
+    if (!req.accountSession.currentAccount()) {
+        return { status: 401, reason: 'no-session', message: '登录已过期，请重新登录' };
+    }
+    if (!req.accountSession.isCurrentAccount(req.body?.handle)) {
+        return { status: 409, reason: 'account-changed', message: '登录的账号已经变了，请刷新页面' };
+    }
+    return null;
 }
 
 function appendLog(message) {
@@ -639,6 +639,8 @@ export function createApp({
 
         // 获取当前用户状态
     app.get('/api/user/status', (req, res) => {
+        // 按“返回”时浏览器会直接用缓存：退出后不能再读到上一个账号，更不能再读到系统生成的密码
+        res.set('Cache-Control', 'no-store');
         const handle = req.accountSession.currentAccount();
         if (!handle) {
             return res.status(401).json({ success: false, loggedIn: false });
@@ -675,13 +677,11 @@ export function createApp({
 
     // 选服：在所选服务器上开号
     app.post('/api/users/bind-server', async (req, res) => {
+        const problem = accountProblem(req);
+        if (problem) {
+            return res.status(problem.status).json({ success: false, message: problem.message });
+        }
         const handle = req.accountSession.currentAccount();
-        if (!handle) {
-            return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
-        }
-        if (!isForCurrentAccount(req)) {
-            return res.status(409).json({ success: false, message: ACCOUNT_CHANGED_MESSAGE });
-        }
         try {
             const account = dataStore.getUserByHandle(handle);
             if (!account) {
@@ -710,13 +710,11 @@ export function createApp({
     // 下载用户备份（通过 SillyTavern API）
     app.post('/api/users/backup-download', async (req, res) => {
         try {
+            const problem = accountProblem(req);
+            if (problem) {
+                return res.status(problem.status).json({ success: false, message: problem.message });
+            }
             const handle = req.accountSession.currentAccount();
-            if (!handle) {
-                return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
-            }
-            if (!isForCurrentAccount(req)) {
-                return res.status(409).json({ success: false, message: ACCOUNT_CHANGED_MESSAGE });
-            }
 
             const user = dataStore.getUserByHandle(handle);
             if (!user) {
@@ -762,13 +760,10 @@ export function createApp({
         const clientIp = getClientIp(req);
         try {
             const handle = req.accountSession.currentAccount();
-            if (!handle) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: clientIp }));
-                return [401, { success: false, message: '登录已过期，请重新登录' }];
-            }
-            if (!isForCurrentAccount(req)) {
-                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'account-changed', handle, ip: clientIp }));
-                return [409, { success: false, message: ACCOUNT_CHANGED_MESSAGE }];
+            const problem = accountProblem(req);
+            if (problem) {
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: problem.reason, handle, ip: clientIp }));
+                return [problem.status, { success: false, message: problem.message }];
             }
 
             const user = dataStore.getUserByHandle(handle);
@@ -956,7 +951,7 @@ export function createApp({
             const requestBaseUrl = handshake.baseUrl || getRequestBaseUrl(req);
 
             let userInfo;
-            let handshakeStillValid;
+            let loggedOut;
             try {
                 // 交换授权码获取访问令牌
                 const accessToken = await oauthService.exchangeCode(provider, code, requestBaseUrl);
@@ -964,12 +959,12 @@ export function createApp({
                 // 获取用户信息
                 userInfo = await oauthService.getUserInfo(provider, accessToken);
             } finally {
-                // 等待提供商期间用户可能退出了，握手也就不在了。重新读到的会话里握手还没作废，再消费一次
-                await refreshAccountSession(req);
-                handshakeStillValid = req.accountSession.consumeOAuthHandshake(state) !== null;
-                req.accountSession.clearOAuthState();
+                // 重新读到的会话里，这次握手还没作废
+                loggedOut = await refreshAccountSession(req);
+                req.accountSession.discardOAuthHandshake(state);
             }
-            if (!handshakeStillValid) {
+            // 等待提供商期间退出了，就不再登录
+            if (loggedOut) {
                 return sendInvalidHandshake();
             }
 

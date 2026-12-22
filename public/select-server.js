@@ -36,9 +36,20 @@ load();
 
 byId('retry').addEventListener('click', reload);
 
-// 离开后按“返回”，浏览器可能直接恢复离开前的页面；重新加载，显示最新的状态。还没确认保存的密码除外
-window.addEventListener('pageshow', (event) => {
-    if (event.persisted && secretView.hidden) window.location.reload();
+// 离开后按“返回”，浏览器可能直接恢复离开前的页面；重新加载，显示最新的状态。
+// 还没确认保存的密码重新加载后就看不到了，所以只要没有退出或换账号就留着
+window.addEventListener('pageshow', async (event) => {
+    if (!event.persisted) return;
+    if (!secretView.hidden) {
+        secretView.hidden = true;
+        const { status, data } = await requestJson('/api/user/status');
+        // status 为 0 是没连上服务器，不知道有没有退出
+        if (status === 0 || data.handle === account.handle) {
+            secretView.hidden = false;
+            return;
+        }
+    }
+    window.location.reload();
 });
 
 /* ---------- 加载，决定显示哪一块 ---------- */
