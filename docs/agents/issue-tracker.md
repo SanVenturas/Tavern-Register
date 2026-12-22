@@ -34,6 +34,8 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 Create a GitHub issue.
 
+Before publishing a spec or tickets, trace every user story and acceptance criterion to the code that will serve it: the route, its response fields, and what it filters out. When the current code can't satisfy one and the spec also keeps that code unchanged, settle the conflict with the user, then publish.
+
 ## When a skill says "fetch the relevant ticket"
 
 Read it as in **Read an issue** above.
