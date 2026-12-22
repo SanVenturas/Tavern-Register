@@ -6,6 +6,27 @@ function setStatus(message = '', isError = false) {
     statusElement.classList.toggle('status-success', !isError && message);
 }
 
+/** 会话过期后，后台登录页靠 sessionStorage 里的这个标记显示提示；admin-login.html 里用的是同一个名字 */
+const SESSION_EXPIRED_KEY = 'adminSessionExpired';
+
+/**
+ * 后台的请求都用这个函数发。会话过期（401）时回到后台登录页并提示，
+ * 返回的 Promise 不再有结果：页面马上要离开，调用方不用再处理，也不会继续发后面的请求。
+ */
+async function adminFetch(url, options) {
+    // eslint-disable-next-line no-restricted-globals -- 只有这里直接用 fetch
+    const response = await fetch(url, options);
+    if (response.status !== 401) return response;
+    sessionStorage.setItem(SESSION_EXPIRED_KEY, '1');
+    leaveToLogin();
+    return new Promise(() => {});
+}
+
+/** 登录页的地址可以配置，前端不知道；刷新后，后端会把没有登录的请求重定向过去 */
+function leaveToLogin() {
+    window.location.reload();
+}
+
 function formatDate(dateString) {
     if (!dateString) return '-';
     const date = new Date(dateString);
@@ -60,6 +81,9 @@ function escapeAttr(text) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    // 能打开后台页说明已经登录，之前留下的过期标记不再有效
+    sessionStorage.removeItem(SESSION_EXPIRED_KEY);
+
     // 标签页切换
     const tabs = document.querySelectorAll('.tab');
     const tabContents = document.querySelectorAll('.tab-content');
@@ -89,13 +113,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (logoutBtn) {
         logoutBtn.addEventListener('click', async () => {
             try {
-                const response = await fetch('/api/admin/logout', {
+                const response = await adminFetch('/api/admin/logout', {
                     method: 'POST',
                     headers: { accept: 'application/json' },
                 });
                 
                 if (response.ok) {
-                    window.location.href = '/admin/login';
+                    leaveToLogin();
                 }
             } catch (error) {
                 console.error('登出失败:', error);
@@ -118,7 +142,7 @@ document.addEventListener('DOMContentLoaded', () => {
             };
 
             try {
-                const response = await fetch('/api/admin/invite-codes', {
+                const response = await adminFetch('/api/admin/invite-codes', {
                     method: 'POST',
                     headers: {
                         'content-type': 'application/json',
@@ -236,7 +260,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             try {
-                const response = await fetch('/api/admin/servers', {
+                const response = await adminFetch('/api/admin/servers', {
                     method: 'POST',
                     headers: {
                         'content-type': 'application/json',
@@ -274,7 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             setStatus('正在测试连接...', false);
             try {
-                const response = await fetch('/api/admin/servers/test', {
+                const response = await adminFetch('/api/admin/servers/test', {
                     method: 'POST',
                     headers: {
                         'content-type': 'application/json',
@@ -331,7 +355,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             try {
-                const response = await fetch(`/api/admin/servers/${id}`, {
+                const response = await adminFetch(`/api/admin/servers/${id}`, {
                     method: 'PUT',
                     headers: {
                         'content-type': 'application/json',
@@ -378,7 +402,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function loadServers() {
     try {
-        const response = await fetch('/api/admin/servers', {
+        const response = await adminFetch('/api/admin/servers', {
             headers: { accept: 'application/json' },
         });
 
@@ -442,7 +466,7 @@ async function toggleServer(id, isActive) {
     if (!confirm(`确定要${isActive ? '启用' : '禁用'}该服务器吗？`)) return;
 
     try {
-        const response = await fetch(`/api/admin/servers/${id}`, {
+        const response = await adminFetch(`/api/admin/servers/${id}`, {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ isActive })
@@ -464,7 +488,7 @@ async function toggleRegistration(id, registrationPaused) {
     if (!confirm(`确定要${registrationPaused ? '暂停' : '恢复'}该服务器的注册功能吗？${registrationPaused ? '暂停后新用户将无法注册此服务器，但已注册用户可以继续使用。' : ''}`)) return;
 
     try {
-        const response = await fetch(`/api/admin/servers/${id}`, {
+        const response = await adminFetch(`/api/admin/servers/${id}`, {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ registrationPaused })
@@ -486,7 +510,7 @@ async function deleteServer(id) {
     if (!confirm('确定要删除该服务器吗？此操作不可恢复！')) return;
 
     try {
-        const response = await fetch(`/api/admin/servers/${id}`, {
+        const response = await adminFetch(`/api/admin/servers/${id}`, {
             method: 'DELETE'
         });
         
@@ -505,7 +529,7 @@ async function deleteServer(id) {
 
 async function loadStats() {
     try {
-        const response = await fetch('/api/admin/stats', {
+        const response = await adminFetch('/api/admin/stats', {
             headers: { accept: 'application/json' },
         });
 
@@ -548,7 +572,7 @@ async function loadStats() {
 async function loadUsers() {
     try {
         const { page, limit } = window.usersPagination;
-        const response = await fetch(`/api/admin/users?page=${page}&limit=${limit}`, {
+        const response = await adminFetch(`/api/admin/users?page=${page}&limit=${limit}`, {
             headers: { accept: 'application/json' },
         });
 
@@ -607,7 +631,7 @@ async function loadUsersSyncServers() {
     if (!select) return;
 
     try {
-        const response = await fetch('/api/admin/servers', {
+        const response = await adminFetch('/api/admin/servers', {
             headers: { accept: 'application/json' },
         });
 
@@ -635,7 +659,7 @@ async function syncUsersFromServers() {
     setStatus('正在同步用户...', false);
 
     try {
-        const response = await fetch('/api/admin/users/sync', {
+        const response = await adminFetch('/api/admin/users/sync', {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
@@ -668,7 +692,7 @@ async function deleteRemoteUser(handle, serverId) {
     const purge = confirm('是否同时清理该用户的远端数据目录？');
 
     try {
-        const response = await fetch('/api/admin/users/delete-remote', {
+        const response = await adminFetch('/api/admin/users/delete-remote', {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
@@ -702,7 +726,7 @@ async function changeUserPassword(handle, serverId) {
     if (!confirm(`确认将用户 ${handle} 的密码修改为新密码？`)) return;
 
     try {
-        const response = await fetch('/api/admin/users/change-password-remote', {
+        const response = await adminFetch('/api/admin/users/change-password-remote', {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
@@ -794,7 +818,7 @@ async function loadInviteCodes() {
         }
         
         const { page, limit } = window.invitesPagination;
-        const response = await fetch(`/api/admin/invite-codes?page=${page}&limit=${limit}`, {
+        const response = await adminFetch(`/api/admin/invite-codes?page=${page}&limit=${limit}`, {
             headers: { accept: 'application/json' },
         });
 
@@ -984,7 +1008,7 @@ async function toggleInviteCode(code, isActive) {
     }
 
     try {
-        const response = await fetch(`/api/admin/invite-codes/${code}`, {
+        const response = await adminFetch(`/api/admin/invite-codes/${code}`, {
             method: 'PATCH',
             headers: {
                 'content-type': 'application/json',
@@ -1014,7 +1038,7 @@ async function deleteInviteCode(code) {
     }
 
     try {
-        const response = await fetch(`/api/admin/invite-codes/${encodeURIComponent(code)}`, {
+        const response = await adminFetch(`/api/admin/invite-codes/${encodeURIComponent(code)}`, {
             method: 'DELETE',
             headers: { accept: 'application/json' },
         });
@@ -1117,7 +1141,7 @@ async function deleteAllInviteCodes() {
         }
         
         try {
-            const response = await fetch('/api/admin/invite-codes?page=1&limit=9999', {
+            const response = await adminFetch('/api/admin/invite-codes?page=1&limit=9999', {
                 headers: { accept: 'application/json' },
             });
             const result = await response.json();
@@ -1149,7 +1173,7 @@ async function deleteUsedInviteCodes() {
     }
     
     try {
-        const response = await fetch('/api/admin/invite-codes?page=1&limit=9999', {
+        const response = await adminFetch('/api/admin/invite-codes?page=1&limit=9999', {
             headers: { accept: 'application/json' },
         });
         const result = await response.json();
@@ -1180,7 +1204,7 @@ async function deleteCodesWithProgress(codesToDelete) {
     
     for (const code of codesToDelete) {
         try {
-            const response = await fetch(`/api/admin/invite-codes/${encodeURIComponent(code)}`, {
+            const response = await adminFetch(`/api/admin/invite-codes/${encodeURIComponent(code)}`, {
                 method: 'DELETE',
                 headers: { accept: 'application/json' },
             });
@@ -1224,7 +1248,7 @@ async function editServer(id) {
 
     try {
         // 从 API 获取完整的服务器信息（包括管理员账号密码）
-        const response = await fetch(`/api/admin/servers/${id}`, {
+        const response = await adminFetch(`/api/admin/servers/${id}`, {
             headers: { accept: 'application/json' },
         });
 
