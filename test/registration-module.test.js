@@ -72,8 +72,8 @@ test('用户名或显示名为空（或不是字符串）时返回输入不合�
     const { registration, dataStore } = setup();
 
     const cases = [
-        [{ handle: '   ', name: 'Alice' }, '用户标识不能为空'],
-        [{ name: 'Alice' }, '用户标识不能为空'],
+        [{ handle: '   ', name: 'Alice' }, '用户名不能为空'],
+        [{ name: 'Alice' }, '用户名不能为空'],
         [{ handle: 'alice', name: '' }, '显示名称不能为空'],
         [{ handle: 'alice', name: 42 }, '显示名称不能为空'],
     ];

@@ -1,100 +1,99 @@
-function setStatus(message = '', isError = false) {
-    const statusElement = document.getElementById('status');
-    if (!statusElement) return;
+import {
+    handleSubmit,
+    kebabUsername,
+    renderOAuthLinks,
+    requestJson,
+    setFieldError,
+    showMessage,
+} from '/portal.js';
 
-    statusElement.textContent = message;
-    const hasText = Boolean(message);
-    statusElement.classList.toggle('status-error', hasText && isError);
-    statusElement.classList.toggle('status-success', hasText && !isError);
-}
+const form = document.getElementById('login-form');
+const usernameInput = document.getElementById('username');
+const passwordInput = document.getElementById('password');
+const messageElement = document.getElementById('form-message');
+const suggestionElement = document.getElementById('username-suggestion');
+const oauthSection = document.getElementById('oauth');
 
-document.addEventListener('DOMContentLoaded', () => {
-    const form = document.getElementById('login-form');
-    const oauthProvidersElement = document.getElementById('oauth-providers');
-    const oauthButtonsElement = document.getElementById('oauth-buttons');
+renderOAuthLinks(document.getElementById('oauth-links')).then((count) => {
+    oauthSection.hidden = count === 0;
+});
 
-    // 加载 OAuth 提供商
-    loadOAuthProviders();
+usernameInput.addEventListener('input', () => {
+    setFieldError(usernameInput, '');
+    // 提示是针对上次提交的用户名给的，改了就不再适用
+    suggestionElement.replaceChildren();
+});
+passwordInput.addEventListener('input', () => setFieldError(passwordInput, ''));
 
-    if (!form) return;
+handleSubmit(form, '正在登录…', async () => {
+    showMessage(messageElement, '');
+    suggestionElement.replaceChildren();
+    if (!validate()) return false;
 
-    // 加载 OAuth 提供商
-    async function loadOAuthProviders() {
-        try {
-            const response = await fetch('/oauth/providers', {
-                headers: { accept: 'application/json' },
-            });
-            
-            if (!response.ok) {
-                return;
-            }
+    // 按输入的原文提交：旧账号和从服务器同步来的账号，用户名可能不符合转换规则
+    const username = usernameInput.value;
+    const result = await requestJson('/api/login', {
+        body: { handle: username, password: passwordInput.value },
+    });
 
-            const data = await response.json();
-            const providers = data.providers || [];
-
-            if (providers.length === 0) {
-                return;
-            }
-
-            // 显示 OAuth 区域
-            if (oauthProvidersElement) {
-                oauthProvidersElement.style.display = 'block';
-            }
-
-            // 创建 OAuth 按钮
-            if (oauthButtonsElement) {
-                oauthButtonsElement.innerHTML = '';
-                for (const provider of providers) {
-                    const button = document.createElement('a');
-                    button.className = `oauth-button ${provider.id}`;
-                    button.href = `/oauth/auth/${provider.id}`;
-                    button.textContent = `使用 ${provider.name} 登录`;
-                    oauthButtonsElement.appendChild(button);
-                }
-            }
-        } catch (error) {
-            console.debug('无法加载 OAuth 提供商:', error);
+    if (!result.ok) {
+        showMessage(messageElement, result.message);
+        if (result.status === 401 && usernameInput.value === username) {
+            suggestUsername(username);
         }
+        return false;
     }
 
-    form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        setStatus('');
-
-        const formData = new FormData(form);
-        const handle = formData.get('handle');
-        const password = formData.get('password');
-
-        if (!handle || !password) {
-            setStatus('请输入用户标识和密码。', true);
-            return;
-        }
-
-        try {
-            const response = await fetch('/api/login', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                },
-                body: JSON.stringify({ handle, password }),
-            });
-
-            const data = await response.json();
-
-            if (!response.ok || !data.success) {
-                setStatus(data.message || '登录失败', true);
-                return;
-            }
-
-            setStatus('登录成功，正在跳转...', false);
-            setTimeout(() => {
-                window.location.href = data.redirectUrl || '/user-panel';
-            }, 1000);
-
-        } catch (error) {
-            setStatus('发生系统错误，请稍后重试。', true);
-            console.error('Login error:', error);
-        }
-    });
+    showMessage(messageElement, '登录成功，正在跳转…', { success: true });
+    window.location.assign(result.data.redirectUrl);
+    return true;
 });
+
+// 登录后按“返回”时，浏览器可能直接恢复跳转前的页面；重新加载，由后端决定该去哪
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted) window.location.reload();
+});
+
+/** 检查有没有漏填，焦点移到第一个漏填的输入框 */
+function validate() {
+    setFieldError(usernameInput, usernameInput.value.trim() ? '' : '请输入用户名。');
+    setFieldError(passwordInput, passwordInput.value.trim() ? '' : '请输入密码。');
+    const firstInvalid = form.querySelector('[aria-invalid="true"]');
+    if (firstInvalid) firstInvalid.focus();
+    return !firstInvalid;
+}
+
+/**
+ * 后端登录时实际查找的用户名，规则和 src/sillyTavernClient.js 的 normalizeHandle 一致。
+ * 只用来判断要不要提示，不改变提交的内容。
+ */
+function lookedUpUsername(value) {
+    return value.trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
+}
+
+/**
+ * 注册时用户名会被转换，用注册时的原文登录会失败，这时提示可能的用户名。
+ * 转换结果就是后端刚查过的用户名时不提示：换过去也还是同一个。
+ */
+function suggestUsername(username) {
+    const converted = kebabUsername(username);
+    if (!converted || converted === lookedUpUsername(username)) return;
+
+    const text = document.createElement('span');
+    const name = document.createElement('b');
+    name.textContent = converted;
+    text.append('你的用户名可能是 ', name);
+
+    const fillButton = document.createElement('button');
+    fillButton.type = 'button';
+    fillButton.className = 'button';
+    fillButton.textContent = '填入这个用户名';
+    fillButton.addEventListener('click', () => {
+        usernameInput.value = converted;
+        passwordInput.focus();
+        showMessage(messageElement, '');
+        suggestionElement.replaceChildren();
+    });
+
+    suggestionElement.replaceChildren(text, fillButton);
+}

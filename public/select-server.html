@@ -3,329 +3,147 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f7e7bd" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#2a2119" media="(prefers-color-scheme: dark)">
     <title>选择服务器 - TavernRegister</title>
-    <link rel="stylesheet" href="styles.css">
-    
+    <link rel="stylesheet" href="/portal.css">
+    <script type="module" src="/select-server.js"></script>
 </head>
 <body>
-    <main>
-        <section class="card">
-            <div class="header">
-                <h1>选择服务器</h1>
-                <p>请选择一个 SillyTavern 服务器以完成注册。</p>
-                <div id="generated-password-notice" class="server-announcement" style="display: none;">
-                    <strong>系统为您生成的 SillyTavern 密码（只显示这一次，刷新后不再显示，请立即保存）：</strong>
-                    <code id="generated-password" style="user-select: all; word-break: break-all;"></code>
+    <div class="catalog">
+        <main>
+            <header class="catalog-header">
+                <p id="account" class="catalog-account" hidden>当前用户名：<b id="account-name"></b></p>
+                <h1 id="title" tabindex="-1">选择服务器</h1>
+                <p id="lead" class="catalog-lead" hidden></p>
+            </header>
+
+            <!-- 下面几块同时只显示一块，由 select-server.js 切换 -->
+            <p id="loading" class="catalog-view catalog-loading" role="status">正在加载…</p>
+
+            <!-- 没有可用的服务器、加载失败、登录过期 -->
+            <div id="notice" class="catalog-view notice" hidden>
+                <div role="alert">
+                    <h2 id="notice-title"></h2>
+                    <p id="notice-text"></p>
                 </div>
+                <button id="retry" type="button" class="button">重试</button>
+                <a id="notice-link" class="button"></a>
             </div>
 
-            <div id="loading" style="text-align: center; padding: 2rem;">
-                正在加载可用服务器...
-            </div>
+            <!-- 第三方登录直接建档的用户，第一次打开时先保存系统生成的密码 -->
+            <section id="secret" class="catalog-view" aria-labelledby="secret-title" hidden>
+                <h2 id="secret-title">请先保存密码</h2>
+                <p class="catalog-lead">系统为你生成了一个密码，之后用它登录 SillyTavern。</p>
+                <div id="account-secret"></div>
+            </section>
 
-            <div id="server-list" class="server-list" style="display: none;"></div>
+            <!-- 会话里没有暂存的密码，第三方登录的用户要重新登录一次 -->
+            <section id="oauth" class="catalog-view" aria-labelledby="oauth-title" hidden>
+                <h2 id="oauth-title" tabindex="-1">请重新登录</h2>
+                <p id="oauth-text"></p>
+                <p id="oauth-hint" class="catalog-lead"></p>
+                <div id="oauth-links" class="oauth-links"></div>
+            </section>
 
-            <div id="status" role="status" aria-live="polite"></div>
+            <!-- 待选服 -->
+            <ol id="servers" class="catalog-view server-list" role="list" hidden></ol>
 
-            <div style="text-align: center; margin-top: 1.5rem;">
-                <a href="https://github.com/SanVenturas/Tavern-Register" target="_blank" rel="noopener" style="display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 0.8rem; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--text-muted)'">
-                    <svg viewBox="0 0 16 16" fill="currentColor" style="width:16px;height:16px;"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-                    Tavern-Register
-                </a>
-            </div>
-        </section>
-    </main>
-
-    <script>
-        let currentUser = null;
-
-        // HTML 转义函数，防止 XSS 攻击
-        function escapeHtml(text) {
-            if (!text) return '';
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        document.addEventListener('DOMContentLoaded', async () => {
-            const serverList = document.getElementById('server-list');
-            const loading = document.getElementById('loading');
-            const status = document.getElementById('status');
-
-            // Check user status first
-            try {
-                const userRes = await fetch('/api/user/status');
-                const userData = await userRes.json();
-                if (userData.success && userData.loggedIn) {
-                    currentUser = userData;
-                    
-                    // Display current user
-                    const header = document.querySelector('.header');
-                    const userDisplay = document.createElement('div');
-                    userDisplay.className = 'user-display';
-                    userDisplay.textContent = `当前用户：${currentUser.handle}`;
-                    header.appendChild(userDisplay);
-
-                    if (currentUser.generatedPassword) {
-                        document.getElementById('generated-password').textContent = currentUser.generatedPassword;
-                        document.getElementById('generated-password-notice').style.display = 'block';
-                    }
-                }
-            } catch (e) {
-                console.error('Failed to check user status', e);
-            }
-
-            try {
-                const response = await fetch('/api/servers/available');
-                const data = await response.json();
-
-                loading.style.display = 'none';
-
-                if (!data.success || data.servers.length === 0) {
-                    serverList.style.display = 'block';
-                    serverList.innerHTML = '<div style="text-align: center; padding: 1rem;">暂无可用服务器，请联系管理员。</div>';
-                    return;
-                }
-
-                serverList.style.display = 'grid';
-                serverList.innerHTML = data.servers.map(server => {
-                    const isBound = currentUser && currentUser.serverId === server.id;
-                    const isPaused = server.registrationPaused === true;
-                    const activeClass = isBound ? 'selected' : '';
-                    const btnText = isBound ? '进入' : (isPaused ? '已暂停注册' : '选择');
-                    const providerText = server.provider ? `提供方：${server.provider}` : '';
-                    const maintainerText = server.maintainer ? `维护者：${server.maintainer}` : '';
-                    const contactText = server.contact ? `联系方式：${server.contact}` : '';
-                    const registeredText = typeof server.registeredUserCount === 'number'
-                        ? `已注册：${server.registeredUserCount} 人`
-                        : '';
-                    const hasMeta = providerText || maintainerText || contactText || registeredText;
-                    const canSelect = isBound || !isPaused;  // 已绑定或未暂停注册的可以操作
-                    const backupActions = isBound ? `
-                            <div class="server-actions">
-                                <button class="action-btn" onclick="event.stopPropagation(); downloadBackup(${server.id})">下载备份</button>
-                                <button class="action-btn" onclick="event.stopPropagation(); triggerBackupUpload(${server.id})">应用备份</button>
-                                <input type="file" id="backup-input-${server.id}" accept=".zip" style="display:none" onchange="applyBackup(${server.id}, this.files[0])">
-                            </div>
-                        ` : '';
-                    return `
-                    <div class="server-card ${activeClass} ${!canSelect ? 'disabled' : ''}" ${canSelect && !isBound ? `onclick="handleServerClick(${server.id}, '${server.name}', ${isPaused})"` : ''} style="${!canSelect ? 'opacity: 0.6; cursor: not-allowed;' : ''}">
-                        <div class="server-info">
-                            <h3>${server.name} ${isBound ? '<span style="font-size:0.8em;color:#10b981">(已绑定)</span>' : ''} ${isPaused && !isBound ? '<span style="font-size:0.8em;color:#ffc107">(暂停注册)</span>' : ''}</h3>
-                            <p>${server.description || '暂无描述'}</p>
-                            <div class="server-meta">
-                                ${providerText ? `<span>${providerText}</span>` : ''}
-                                ${maintainerText ? `<span>${maintainerText}</span>` : ''}
-                                ${contactText ? `<span>${contactText}</span>` : ''}
-                                ${registeredText ? `<span>${registeredText}</span>` : ''}
-                            </div>
-                            ${server.announcement ? `
-                            <div class="server-announcement">
-                                <strong>公告：</strong>
-                                <span class="server-announcement-content">${escapeHtml(server.announcement)}</span>
-                            </div>` : ''}
-                            ${isPaused && !isBound ? `
-                            <div class="server-announcement" style="color: #ffc107; margin-top: 0.5rem;">
-                                <strong>提示：</strong><span>该服务器已暂停注册，无法绑定新用户</span>
-                            </div>` : ''}
-                            ${backupActions}
-                        </div>
-                        <button class="select-btn" ${!canSelect ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : `onclick="handleServerClick(${server.id}, '${server.name}', ${isPaused})"`}>${btnText}</button>
+            <!-- 已开通 -->
+            <section id="my-server" class="catalog-view" aria-labelledby="my-server-name" hidden>
+                <h2 id="my-server-name" class="my-server-name"></h2>
+                <div id="my-server-info"></div>
+                <a id="enter" class="button button-primary">进入服务器</a>
+                <div class="backup">
+                    <p id="backup-message" class="form-message" role="alert"></p>
+                    <div class="backup-actions">
+                        <button id="download-backup" type="button" class="button" data-exclusive>下载备份</button>
+                        <button id="restore-backup" type="button" class="button" data-exclusive>用备份恢复</button>
                     </div>
-                `}).join('');
+                    <input id="backup-file" type="file" accept=".zip,application/zip" aria-label="备份文件" hidden>
+                </div>
+            </section>
+        </main>
 
-            } catch (error) {
-                loading.style.display = 'none';
-                status.textContent = '加载服务器列表失败';
-                status.className = 'status-error';
-            }
-        });
+        <footer class="colophon">
+            <a href="https://github.com/SanVenturas/Tavern-Register" target="_blank" rel="noopener">
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                Tavern-Register
+            </a>
+        </footer>
+    </div>
 
-        function triggerBackupUpload(serverId) {
-            const input = document.getElementById(`backup-input-${serverId}`);
-            if (input) {
-                input.click();
-            }
-        }
+    <!-- method="dialog"：提交时关闭弹窗，按钮的 value 就是结果 -->
+    <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+        <form method="dialog">
+            <h2 id="confirm-title"></h2>
+            <p id="confirm-text"></p>
+            <div class="dialog-actions">
+                <button id="confirm-cancel" class="button" value=""></button>
+                <button id="confirm-ok" class="button button-primary" value="ok"></button>
+            </div>
+        </form>
+    </dialog>
 
-        async function downloadBackup(serverId) {
-            const status = document.getElementById('status');
-            if (!currentUser || currentUser.serverId !== serverId) {
-                alert('请先绑定服务器后再下载备份。');
-                return;
-            }
+    <dialog id="password-dialog" class="dialog" aria-labelledby="password-title" aria-describedby="password-text">
+        <form id="password-form" class="form" method="dialog" novalidate>
+            <div>
+                <h2 id="password-title">请重新设置密码</h2>
+                <p id="password-text"></p>
+            </div>
+            <div class="field">
+                <label for="password">新密码</label>
+                <div class="field-row">
+                    <input id="password" class="has-toggle" type="password" maxlength="128" required
+                        autocomplete="new-password" aria-describedby="password-error">
+                    <button id="show-password" type="button" class="field-toggle" aria-label="显示密码" aria-pressed="false">
+                        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 20L20 4"/></svg>
+                    </button>
+                </div>
+                <p id="password-error" class="field-error"></p>
+            </div>
+            <div class="field">
+                <label for="confirm">再输一次密码</label>
+                <input id="confirm" type="password" maxlength="128" required
+                    autocomplete="new-password" aria-describedby="confirm-error">
+                <p id="confirm-error" class="field-error"></p>
+            </div>
+            <div class="dialog-actions">
+                <button id="password-cancel" type="button" class="button">取消</button>
+                <button type="submit" class="button button-primary">保存并继续</button>
+            </div>
+        </form>
+    </dialog>
 
-            status.textContent = '正在生成备份...';
-            status.className = '';
+    <template id="server-template">
+        <li>
+            <h2 class="server-heading">
+                <button type="button" class="server-toggle" aria-expanded="false">
+                    <span class="server-name"></span>
+                    <span class="server-dots"></span>
+                    <span class="server-count"></span>
+                    <svg class="server-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>
+                </button>
+            </h2>
+            <div class="server-details" hidden>
+                <div class="server-info"></div>
+                <p class="form-message" role="alert"></p>
+                <button type="button" class="button button-primary server-choose" data-exclusive>选择这台</button>
+                <p class="server-paused">这台服务器暂停注册，现在不能选择。</p>
+            </div>
+        </li>
+    </template>
 
-            try {
-                const response = await fetch('/api/users/backup-download', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ serverId }),
-                });
-
-                if (!response.ok) {
-                    const errorData = await response.json();
-                    status.textContent = errorData.message || '下载备份失败';
-                    status.className = 'status-error';
-                    return;
-                }
-
-                const blob = await response.blob();
-                const disposition = response.headers.get('content-disposition') || '';
-                let filename = `${currentUser.handle}-backup.zip`;
-                const match = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
-                if (match) {
-                    filename = decodeURIComponent(match[1] || match[2]);
-                }
-
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = filename;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                URL.revokeObjectURL(url);
-
-                status.textContent = '备份下载完成';
-                status.className = 'status-success';
-            } catch (error) {
-                status.textContent = '下载备份失败';
-                status.className = 'status-error';
-            }
-        }
-
-        async function applyBackup(serverId, file) {
-            const status = document.getElementById('status');
-            if (!file) {
-                return;
-            }
-
-            if (!currentUser || currentUser.serverId !== serverId) {
-                alert('请先绑定服务器后再应用备份。');
-                return;
-            }
-
-            if (!confirm('确定要应用该备份吗？该操作会覆盖现有数据。')) {
-                return;
-            }
-
-            status.textContent = '正在应用备份...';
-            status.className = '';
-
-            try {
-                const formData = new FormData();
-                formData.append('backup', file);
-                formData.append('serverId', serverId);
-
-                const response = await fetch('/api/users/backup-apply', {
-                    method: 'POST',
-                    body: formData,
-                });
-
-                const result = await response.json();
-                if (!response.ok || !result.success) {
-                    status.textContent = result.message || '应用备份失败';
-                    status.className = 'status-error';
-                    return;
-                }
-
-                status.textContent = result.message || '备份已应用';
-                status.className = 'status-success';
-            } catch (error) {
-                status.textContent = '应用备份失败';
-                status.className = 'status-error';
-            }
-        }
-
-        async function handleServerClick(serverId, serverName, isPaused) {
-            const status = document.getElementById('status');
-            
-            if (currentUser && currentUser.serverId) {
-                if (currentUser.serverId === serverId) {
-                    // Already bound to this server, redirect
-                    status.textContent = '正在跳转...';
-                    status.className = 'status-success';
-                    
-                    const targetUrl = currentUser.serverUrl; 
-                    if (targetUrl) {
-                         window.location.href = `${targetUrl}/login`;
-                    } else {
-                         window.location.reload();
-                    }
-                    return;
-                } else {
-                    // Bound to another server
-                    alert(`您已绑定到服务器 "${currentUser.serverName}"，无法切换到 "${serverName}"。`);
-                    return;
-                }
-            }
-
-            // Check if registration is paused
-            if (isPaused) {
-                alert(`服务器 "${serverName}" 已暂停注册，无法绑定新用户。`);
-                return;
-            }
-
-            // Not bound, proceed to bind
-            selectServer(serverId);
-        }
-
-        async function selectServer(serverId, password) {
-            const status = document.getElementById('status');
-            if (password === undefined && !confirm('确定要绑定到此服务器吗？绑定后无法自行更改。')) {
-                return;
-            }
-
-            status.textContent = '正在绑定服务器...';
-            status.className = '';
-
-            try {
-                const response = await fetch('/api/users/bind-server', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(password === undefined ? { serverId } : { serverId, password })
-                });
-                const data = await response.json();
-
-                // 会话过期，注册时暂存的密码已丢失：手动用户重新设置密码后重试
-                if (data.needsPassword) {
-                    const newPassword = prompt(`${data.message || '会话已过期'}\n请输入新的 SillyTavern 密码：`);
-                    if (newPassword && newPassword.trim()) {
-                        return selectServer(serverId, newPassword.trim());
-                    }
-                    status.textContent = data.message || '需要重新设置密码';
-                    status.className = 'status-error';
-                    return;
-                }
-
-                // OAuth 用户需要重新走一遍第三方登录，系统会重新生成密码
-                if (data.needsOAuth) {
-                    status.textContent = data.message || '会话已过期，请重新通过第三方登录';
-                    status.className = 'status-error';
-                    setTimeout(() => {
-                        window.location.href = '/login';
-                    }, 3000);
-                    return;
-                }
-
-                if (data.success) {
-                    status.textContent = '绑定成功！正在跳转...';
-                    status.className = 'status-success';
-                    setTimeout(() => {
-                        window.location.href = data.loginUrl;
-                    }, 1500);
-                } else {
-                    status.textContent = data.message || '绑定失败';
-                    status.className = 'status-error';
-                }
-            } catch (error) {
-                status.textContent = '发生错误，请重试';
-                status.className = 'status-error';
-            }
-        }
-    </script>
+    <!-- data-field 是接口里的字段名；没填时去掉所在的 data-optional -->
+    <template id="server-info-template">
+        <p class="server-text" data-field="description">管理员没有填写介绍</p>
+        <p class="server-announcement" data-optional><b>公告</b><span class="server-text" data-field="announcement"></span></p>
+        <dl class="server-facts">
+            <div data-optional><dt>提供方</dt><dd class="server-text" data-field="provider"></dd></div>
+            <div data-optional><dt>维护者</dt><dd class="server-text" data-field="maintainer"></dd></div>
+            <div data-optional><dt>联系方式</dt><dd class="server-text" data-field="contact"></dd></div>
+        </dl>
+    </template>
 </body>
 </html>

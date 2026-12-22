@@ -67,7 +67,7 @@ const MAX_LENGTH = {
 };
 
 const TOO_LONG_MESSAGE = {
-    handle: '用户标识过长（最多 64 个字符）',
+    handle: '用户名过长（最多 64 个字符）',
     name: '显示名称过长（最多 64 个字符）',
     password: '密码过长（最多 128 个字符）',
     inviteCode: '邀请码过长（最多 32 个字符）',
@@ -253,7 +253,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             password: trimmedOrEmpty(fields.password),
         };
         if (!raw.handle) {
-            return failure(FailureReason.INVALID_INPUT, '用户标识不能为空');
+            return failure(FailureReason.INVALID_INPUT, '用户名不能为空');
         }
         if (!raw.name) {
             return failure(FailureReason.INVALID_INPUT, '显示名称不能为空');
@@ -429,7 +429,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
                 return failure(FailureReason.SERVER_UNAVAILABLE, '服务器不存在或不可用');
             }
             if (server.registrationPaused === true) {
-                return failure(FailureReason.SERVER_REGISTRATION_PAUSED, '该服务器已暂停注册，无法绑定新用户');
+                return failure(FailureReason.SERVER_REGISTRATION_PAUSED, '该服务器已暂停注册，请选择其他服务器');
             }
             const password = passwordForServer(account, stashedPassword, newPassword);
             if (!password.ok) {

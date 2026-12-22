@@ -3,573 +3,67 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f7e7bd" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#2a2119" media="(prefers-color-scheme: dark)">
     <title>完成注册 - TavernRegister</title>
-    
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="/portal.css">
+    <script type="module" src="/oauth-invite.js"></script>
 </head>
 <body>
-    <div class="invite-wrapper">
-        <div class="invite-card">
-            <div class="invite-header">
+    <div class="spread">
+        <header class="intro">
+            <svg class="intro-art" viewBox="16 26 288 154" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M160 160C124 137 72 133 18 144v12c54-11 106-7 142 16 36-23 88-27 142-16v-12c-54-11-106-7-142 16z" fill="var(--leaf)" stroke="var(--ink)" stroke-width="3"/>
+                <path d="M160 52C124 29 72 25 18 36v108c54-11 106-7 142 16 36-23 88-27 142-16V36c-54-11-106-7-142 16z" fill="var(--surface)" stroke="var(--ink)" stroke-width="3"/>
+                <path d="M160 52v108" fill="none" stroke="var(--ink)" stroke-width="2"/>
+                <path d="M42 62c32-4 64-1 94 11M42 82c32-4 64-1 94 11M42 102c32-4 64-1 94 11M42 122c20-2 40-2 58 2M184 124c32-13 66-16 94-12M184 141c20-8 40-12 60-12" fill="none" stroke="var(--muted)" stroke-width="2"/>
+                <path d="M262 33v56l10-9 10 9V34" fill="var(--ribbon)"/>
+                <path d="M190 99c2-34 22-58 58-68-2 14-7 24-15 31 3 0 6 0 9-1-8 18-24 29-45 30z" fill="var(--quill)"/>
+                <path d="M184 109c10-26 26-46 48-62" fill="none" stroke="var(--ink)" stroke-width="2.5"/>
+            </svg>
+            <p class="intro-title"><span>名字已经写好，</span><span>还差几行字</span></p>
+            <p class="intro-body">填完就能在这里注册账号，再选一台服务器。之后的故事都在那台服务器的 SillyTavern 里继续。</p>
+            <ol class="intro-steps">
+                <li aria-current="step"><b>填完这一页</b>然后保存系统生成的密码</li>
+                <li><b>选择服务器</b>选定后不能自己更换</li>
+                <li><b>登录 SillyTavern</b>用保存下来的用户名和密码</li>
+            </ol>
+        </header>
+
+        <main class="sheet">
+            <div id="invite">
                 <h1>完成注册</h1>
-                <p>登录成功！请完成以下步骤以完成注册</p>
-            </div>
+                <p class="lead">第三方登录已成功，只差填完下面的内容。</p>
 
-            <div class="info-box">
-                <p><strong>提示信息：</strong></p>
-                <p id="hint-invite" style="display: none;">• 需要有效的邀请码才能完成注册</p>
-                <p id="hint-email" style="display: none;">• 每个邮箱只能注册一个账号</p>
-            </div>
+                <!-- method="post"：脚本没加载成功时，填写的内容也不会出现在地址栏里 -->
+                <form id="invite-form" class="form" method="post" action="/oauth/invite" novalidate>
+                    <!-- 站点要求的邮箱、验证码、邀请码，由 portal.js 按配置放进来 -->
+                    <div id="credentials" class="form" hidden></div>
 
-            <form id="invite-form" novalidate>
-                <!-- 邮箱验证字段 -->
-                <div class="form-group hidden" id="email-group">
-                    <label class="form-label">邮箱地址 <span class="required">*</span></label>
-                    <div class="email-input-group">
-                        <input 
-                            type="email" 
-                            name="email" 
-                            class="form-input"
-                            placeholder="请输入邮箱地址" 
-                            maxlength="256"
-                            id="email-input">
-                        <button type="button" class="btn-send-code" id="send-code-btn">发送验证码</button>
+                    <div>
+                        <p id="form-message" class="form-message" role="alert"></p>
+                        <button type="submit" class="button button-primary button-block">完成注册</button>
                     </div>
-                    <div class="form-hint">验证码将发送至您的邮箱</div>
-                </div>
+                </form>
 
-                <div class="form-group hidden" id="email-code-group">
-                    <label class="form-label">邮箱验证码 <span class="required">*</span></label>
-                    <input 
-                        type="text" 
-                        name="emailCode" 
-                        class="form-input"
-                        placeholder="请输入6位验证码" 
-                        maxlength="6"
-                        style="letter-spacing: 0.2em; text-align: center;"
-                        id="email-code-input">
-                    <div class="form-hint">验证码有效期10分钟</div>
-                </div>
-
-                <!-- 邀请码字段 -->
-                <div class="form-group hidden" id="invite-group">
-                    <label class="form-label">邀请码 <span class="required">*</span></label>
-                    <input 
-                        type="text" 
-                        name="inviteCode" 
-                        class="form-input invite-code"
-                        placeholder="请输入邀请码" 
-                        maxlength="32"
-                        id="invite-input">
-                    <div class="form-hint">邀请码不区分大小写</div>
-                </div>
-
-                <button type="submit" class="btn-submit" id="submit-btn">完成注册</button>
-            </form>
-            
-            <!-- 人机验证弹窗 -->
-            <div id="captcha-modal" class="captcha-modal" style="display: none;">
-                <div class="captcha-overlay"></div>
-                <div class="captcha-content">
-                    <div class="captcha-header">
-                        <span>🔒</span>
-                        <h3>人机验证</h3>
-                    </div>
-                    <p class="captcha-question" id="captcha-question"></p>
-                    <input type="text" id="captcha-answer" class="captcha-input" placeholder="请输入答案" autocomplete="off">
-                    <div class="captcha-buttons">
-                        <button type="button" id="captcha-refresh" class="captcha-btn secondary">换一题</button>
-                        <button type="button" id="captcha-submit" class="captcha-btn primary">确认</button>
-                    </div>
-                    <p class="captcha-error" id="captcha-error"></p>
-                </div>
+                <p class="alternative">想换个账号？<a href="/login">返回登录</a></p>
             </div>
 
-            
-
-            <div id="status" class="status-message" role="status" aria-live="polite"></div>
-            
-            <div class="footer-link">
-                <a href="/">← 返回注册页面</a>
+            <!-- 注册成功后换成这一块 -->
+            <div id="saved" hidden>
+                <h1 id="saved-title" tabindex="-1">请先保存密码</h1>
+                <p class="lead">账号注册好了。选好服务器后，用下面的用户名和密码登录 SillyTavern。</p>
+                <div id="account-secret"></div>
             </div>
-        </div>
+        </main>
+
+        <footer class="colophon">
+            <a href="https://github.com/SanVenturas/Tavern-Register" target="_blank" rel="noopener">
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                Tavern-Register
+            </a>
+        </footer>
     </div>
-    <script>
-        // 配置状态
-        let requireInviteCode = false;
-        let requireEmailVerification = false;
-        
-        function setStatus(message = '', isError = false) {
-            const statusElement = document.getElementById('status');
-            if (!statusElement) return;
-            statusElement.textContent = message;
-            statusElement.classList.toggle('status-error', isError);
-            statusElement.classList.toggle('status-success', !isError && message);
-        }
-
-        // 显示醒目的成功弹窗
-        function showSuccessModal(username, loginUrl, password) {
-            document.body.innerHTML = '';
-            
-            const overlay = document.createElement('div');
-            overlay.style.cssText = `
-                position: fixed;
-                top: 0;
-                left: 0;
-                width: 100%;
-                height: 100%;
-                background: rgba(0, 0, 0, 0.7);
-                z-index: 10000;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                animation: fadeIn 0.3s ease-in-out;
-            `;
-            
-            const modal = document.createElement('div');
-            modal.style.cssText = `
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                border-radius: 16px;
-                padding: 2.5rem;
-                max-width: 500px;
-                width: 90%;
-                box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-                text-align: center;
-                color: white;
-                animation: slideUp 0.4s ease-out;
-            `;
-            
-            modal.innerHTML = `
-                <div style="font-size: 4rem; margin-bottom: 1rem; animation: bounce 0.6s ease-in-out;">✅</div>
-                <h2 style="font-size: 1.75rem; font-weight: 700; margin: 0 0 1rem 0; color: white;">注册成功！</h2>
-                
-                <div style="background: rgba(255, 255, 255, 0.2); backdrop-filter: blur(10px); border: 2px solid rgba(255, 255, 255, 0.3); border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0;">
-                    <div style="font-size: 0.9rem; opacity: 0.9; margin-bottom: 0.5rem;">您的用户名：</div>
-                    <div style="font-size: 2rem; font-weight: 700; font-family: 'Courier New', monospace; letter-spacing: 0.05em; color: #ffd700; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); word-break: break-all;">${username}</div>
-                </div>
-                
-                <div style="background: linear-gradient(135deg, rgba(255, 59, 48, 0.95) 0%, rgba(255, 149, 0, 0.95) 100%); border: 3px solid rgba(255, 255, 255, 0.8); border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0; box-shadow: 0 8px 24px rgba(255, 59, 48, 0.3); animation: pulse 2s ease-in-out infinite;">
-                    <div style="font-size: 2.5rem; margin-bottom: 0.75rem;">⚠️</div>
-                    <div style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1rem; color: white; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);">🔐 重要安全提示</div>
-                    <div style="background: rgba(255, 255, 255, 0.25); border: 2px dashed rgba(255, 255, 255, 0.6); border-radius: 10px; padding: 1.25rem; margin: 1rem 0;">
-                        <div style="font-size: 0.95rem; color: white; margin-bottom: 0.5rem; font-weight: 600;">系统为您生成的密码（只显示这一次，请立即保存）：</div>
-                        <div id="generated-password" style="font-size: 1.6rem; font-weight: 900; font-family: 'Courier New', monospace; color: #FFEB3B; text-shadow: 0 3px 6px rgba(0, 0, 0, 0.4), 0 0 20px rgba(255, 235, 59, 0.5); letter-spacing: 0.05em; margin: 0.5rem 0; word-break: break-all; user-select: all;"></div>
-                    </div>
-                    <div style="font-size: 1.05rem; font-weight: 700; color: white; margin-top: 1rem; line-height: 1.6; text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);">
-                        ⚡ 请先保存密码，登录后尽快修改！
-                    </div>
-                </div>
-                
-                <div style="font-size: 0.9rem; opacity: 0.9; margin-top: 1.5rem; line-height: 1.6;">
-                    请牢记您的用户名和密码，页面将在 20 秒后自动跳转...
-                </div>
-            `;
-            
-            overlay.appendChild(modal);
-            document.body.appendChild(overlay);
-            modal.querySelector('#generated-password').textContent = password || '';
-            
-            const style = document.createElement('style');
-            style.textContent = `
-                @keyframes fadeIn {
-                    from { opacity: 0; }
-                    to { opacity: 1; }
-                }
-                @keyframes slideUp {
-                    from {
-                        transform: translateY(30px);
-                        opacity: 0;
-                    }
-                    to {
-                        transform: translateY(0);
-                        opacity: 1;
-                    }
-                }
-                @keyframes bounce {
-                    0%, 100% { transform: scale(1); }
-                    50% { transform: scale(1.1); }
-                }
-                @keyframes pulse {
-                    0%, 100% { 
-                        transform: scale(1);
-                        box-shadow: 0 8px 24px rgba(255, 59, 48, 0.3);
-                    }
-                    50% { 
-                        transform: scale(1.02);
-                        box-shadow: 0 12px 32px rgba(255, 59, 48, 0.5);
-                    }
-                }
-            `;
-            document.head.appendChild(style);
-            
-            setTimeout(() => {
-                window.location.href = loginUrl;
-            }, 20000);
-        }
-
-        // 加载配置
-        async function loadConfig() {
-            try {
-                const response = await fetch('/api/config');
-                const data = await response.json();
-                
-                requireInviteCode = data.requireInviteCode || false;
-                requireEmailVerification = data.requireEmailVerification || false;
-                
-                // 显示/隐藏相应字段
-                const inviteGroup = document.getElementById('invite-group');
-                const emailGroup = document.getElementById('email-group');
-                const emailCodeGroup = document.getElementById('email-code-group');
-                const hintInvite = document.getElementById('hint-invite');
-                const hintEmail = document.getElementById('hint-email');
-                
-                if (requireInviteCode) {
-                    inviteGroup.classList.remove('hidden');
-                    hintInvite.style.display = 'block';
-                }
-                
-                if (requireEmailVerification) {
-                    emailGroup.classList.remove('hidden');
-                    emailCodeGroup.classList.remove('hidden');
-                    hintEmail.style.display = 'block';
-                }
-                
-                // 更新标题
-                const header = document.querySelector('.invite-header p');
-                if (header) {
-                    const steps = [];
-                    if (requireEmailVerification) steps.push('邮箱验证');
-                    if (requireInviteCode) steps.push('邀请码验证');
-                    if (steps.length > 0) {
-                        header.textContent = `登录成功！请完成${steps.join('和')}以完成注册`;
-                    }
-                }
-                
-            } catch (error) {
-                console.error('加载配置失败:', error);
-            }
-        }
-
-        // 设置邮箱验证码发送
-        function setupEmailVerification() {
-            const sendCodeBtn = document.getElementById('send-code-btn');
-            const emailInput = document.getElementById('email-input');
-            const captchaModal = document.getElementById('captcha-modal');
-            const captchaQuestion = document.getElementById('captcha-question');
-            const captchaAnswer = document.getElementById('captcha-answer');
-            const captchaError = document.getElementById('captcha-error');
-            const captchaRefresh = document.getElementById('captcha-refresh');
-            const captchaSubmit = document.getElementById('captcha-submit');
-            
-            if (!sendCodeBtn || !emailInput) return;
-            
-            let countdown = 0;
-            let countdownTimer = null;
-            let currentCaptcha = null;
-            
-            function updateButtonState() {
-                if (countdown > 0) {
-                    sendCodeBtn.textContent = `${countdown}秒`;
-                    sendCodeBtn.disabled = true;
-                } else {
-                    sendCodeBtn.textContent = '发送验证码';
-                    sendCodeBtn.disabled = false;
-                }
-            }
-            
-            function startCountdown(seconds) {
-                countdown = seconds;
-                updateButtonState();
-                
-                if (countdownTimer) clearInterval(countdownTimer);
-                
-                countdownTimer = setInterval(() => {
-                    countdown--;
-                    updateButtonState();
-                    if (countdown <= 0) {
-                        clearInterval(countdownTimer);
-                        countdownTimer = null;
-                    }
-                }, 1000);
-            }
-            
-            // 生成简单的数学验证题
-            function generateCaptcha() {
-                const operators = ['+', '-', '×'];
-                const operator = operators[Math.floor(Math.random() * operators.length)];
-                let num1, num2, answer;
-                
-                switch (operator) {
-                    case '+':
-                        num1 = Math.floor(Math.random() * 50) + 1;
-                        num2 = Math.floor(Math.random() * 50) + 1;
-                        answer = num1 + num2;
-                        break;
-                    case '-':
-                        num1 = Math.floor(Math.random() * 50) + 20;
-                        num2 = Math.floor(Math.random() * 20) + 1;
-                        answer = num1 - num2;
-                        break;
-                    case '×':
-                        num1 = Math.floor(Math.random() * 9) + 2;
-                        num2 = Math.floor(Math.random() * 9) + 2;
-                        answer = num1 * num2;
-                        break;
-                }
-                
-                return {
-                    question: `${num1} ${operator} ${num2} = ?`,
-                    answer: answer
-                };
-            }
-            
-            // 显示验证码弹窗
-            function showCaptchaModal() {
-                if (!captchaModal || !captchaQuestion || !captchaAnswer) return;
-                
-                currentCaptcha = generateCaptcha();
-                captchaQuestion.textContent = currentCaptcha.question;
-                captchaAnswer.value = '';
-                captchaError.textContent = '';
-                captchaModal.style.display = 'flex';
-                
-                setTimeout(() => captchaAnswer.focus(), 100);
-            }
-            
-            // 隐藏验证码弹窗
-            function hideCaptchaModal() {
-                if (captchaModal) {
-                    captchaModal.style.display = 'none';
-                }
-                currentCaptcha = null;
-            }
-            
-            // 验证答案并发送邮件验证码
-            async function verifyCaptchaAndSendCode() {
-                if (!currentCaptcha) return;
-                
-                const userAnswer = parseInt(captchaAnswer.value.trim(), 10);
-                
-                if (isNaN(userAnswer)) {
-                    captchaError.textContent = '请输入数字答案';
-                    captchaAnswer.focus();
-                    return;
-                }
-                
-                if (userAnswer !== currentCaptcha.answer) {
-                    captchaError.textContent = '答案错误，请重试';
-                    captchaAnswer.value = '';
-                    captchaAnswer.focus();
-                    // 换一道题
-                    currentCaptcha = generateCaptcha();
-                    captchaQuestion.textContent = currentCaptcha.question;
-                    return;
-                }
-                
-                // 答案正确，隐藏弹窗并发送验证码
-                hideCaptchaModal();
-                
-                const email = emailInput.value.trim();
-                
-                sendCodeBtn.textContent = '发送中...';
-                sendCodeBtn.disabled = true;
-                
-                try {
-                    const response = await fetch('/api/email/send-code', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json',
-                        },
-                        body: JSON.stringify({ email }),
-                    });
-                    
-                    const data = await response.json();
-                    
-                    if (response.ok && data.success) {
-                        setStatus('验证码已发送，请查收邮箱', false);
-                        startCountdown(60);
-                        
-                        const emailCodeInput = document.getElementById('email-code-input');
-                        if (emailCodeInput) emailCodeInput.focus();
-                    } else {
-                        setStatus(data.message || '发送验证码失败', true);
-                        updateButtonState();
-                    }
-                } catch (error) {
-                    console.error('发送验证码失败:', error);
-                    setStatus('发送验证码失败，请稍后重试', true);
-                    updateButtonState();
-                }
-            }
-            
-            // 绑定事件
-            sendCodeBtn.addEventListener('click', () => {
-                const email = emailInput.value.trim();
-                
-                if (!email) {
-                    setStatus('请先输入邮箱地址', true);
-                    emailInput.focus();
-                    return;
-                }
-                
-                const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-                if (!emailRegex.test(email)) {
-                    setStatus('邮箱格式不正确', true);
-                    emailInput.focus();
-                    return;
-                }
-                
-                // 显示人机验证弹窗
-                showCaptchaModal();
-            });
-            
-            // 刷新验证题
-            if (captchaRefresh) {
-                captchaRefresh.addEventListener('click', () => {
-                    currentCaptcha = generateCaptcha();
-                    captchaQuestion.textContent = currentCaptcha.question;
-                    captchaAnswer.value = '';
-                    captchaError.textContent = '';
-                    captchaAnswer.focus();
-                });
-            }
-            
-            // 提交验证
-            if (captchaSubmit) {
-                captchaSubmit.addEventListener('click', verifyCaptchaAndSendCode);
-            }
-            
-            // 回车提交
-            if (captchaAnswer) {
-                captchaAnswer.addEventListener('keydown', (e) => {
-                    if (e.key === 'Enter') {
-                        e.preventDefault();
-                        verifyCaptchaAndSendCode();
-                    }
-                });
-            }
-            
-            // 点击遮罩关闭
-            if (captchaModal) {
-                const overlay = captchaModal.querySelector('.captcha-overlay');
-                if (overlay) {
-                    overlay.addEventListener('click', hideCaptchaModal);
-                }
-            }
-        }
-
-        document.addEventListener('DOMContentLoaded', async () => {
-            await loadConfig();
-            setupEmailVerification();
-            
-            const form = document.getElementById('invite-form');
-            const inviteInput = document.getElementById('invite-input');
-            const emailInput = document.getElementById('email-input');
-            const submitBtn = document.getElementById('submit-btn');
-            
-            if (!form) return;
-
-            // 自动聚焦
-            setTimeout(() => {
-                if (requireEmailVerification && emailInput) {
-                    emailInput.focus();
-                } else if (requireInviteCode && inviteInput) {
-                    inviteInput.focus();
-                }
-            }, 100);
-
-            // 邀请码自动转换为大写
-            if (inviteInput) {
-                inviteInput.addEventListener('input', (e) => {
-                    e.target.value = e.target.value.toUpperCase();
-                });
-            }
-
-            form.addEventListener('submit', async (e) => {
-                e.preventDefault();
-                setStatus('');
-
-                const formData = new FormData(form);
-                const inviteCode = formData.get('inviteCode');
-                const email = formData.get('email');
-                const emailCode = formData.get('emailCode');
-
-                // 验证邮箱
-                if (requireEmailVerification) {
-                    if (!email || !email.trim()) {
-                        setStatus('请输入邮箱地址', true);
-                        if (emailInput) emailInput.focus();
-                        return;
-                    }
-                    
-                    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-                    if (!emailRegex.test(email.trim())) {
-                        setStatus('邮箱格式不正确', true);
-                        if (emailInput) emailInput.focus();
-                        return;
-                    }
-                    
-                    if (!emailCode || !emailCode.trim()) {
-                        setStatus('请输入邮箱验证码', true);
-                        const emailCodeInput = document.getElementById('email-code-input');
-                        if (emailCodeInput) emailCodeInput.focus();
-                        return;
-                    }
-                }
-
-                // 验证邀请码
-                if (requireInviteCode) {
-                    if (!inviteCode || !inviteCode.trim()) {
-                        setStatus('请输入邀请码', true);
-                        if (inviteInput) inviteInput.focus();
-                        return;
-                    }
-                }
-
-                // 设置加载状态
-                submitBtn.disabled = true;
-                submitBtn.textContent = '验证中...';
-
-                try {
-                    const response = await fetch('/oauth/invite', {
-                        method: 'POST',
-                        headers: {
-                            'content-type': 'application/json',
-                            accept: 'application/json',
-                        },
-                        body: JSON.stringify({ 
-                            inviteCode: inviteCode ? inviteCode.trim().toUpperCase() : '',
-                            email: email ? email.trim() : '',
-                            emailCode: emailCode ? emailCode.trim() : '',
-                        }),
-                    });
-
-                    const data = await response.json();
-
-                    if (!response.ok || !data.success) {
-                        if (data.isAlreadyRegistered && data.loginUrl) {
-                            setStatus('您已经注册过了，正在跳转...', false);
-                            setTimeout(() => {
-                                window.location.href = data.loginUrl;
-                            }, 2000);
-                            return;
-                        }
-                        
-                        setStatus(data.message || '验证失败', true);
-                        submitBtn.disabled = false;
-                        submitBtn.textContent = '完成注册';
-                        return;
-                    }
-
-                    showSuccessModal(data.handle, data.loginUrl || '/login', data.generatedPassword);
-                } catch (error) {
-                    setStatus('网络错误，请重试', true);
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = '完成注册';
-                }
-            });
-        });
-    </script>
 </body>
 </html>
