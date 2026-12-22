@@ -767,7 +767,7 @@ export function createApp({
 
             const normalizedHandle = normalizeHandle(user.handle);
             if (!normalizedHandle) {
-                return [400, { success: false, message: '用户标识无效' }];
+                return [400, { success: false, message: '用户名无效' }];
             }
 
             const userRoot = path.join(server.localDataRoot, normalizedHandle);
