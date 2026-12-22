@@ -15,11 +15,12 @@ const EXPECTED_TYPES = {
  * 样式里的 @import / url()、脚本里的静态 import 会继续往下查。
  * @param session 已满足页面前提条件的会话（例如已登录、待补交凭证）
  * @param {string} pathname 页面地址
+ * @param {number} [options.status] 页面应返回的状态码，错误页用；默认 200
  * @returns {Promise<{ html: string, local: string[], external: string[] }>} external 是引用的外站地址，只收集不请求
  */
-export async function checkPageAssets(session, pathname) {
+export async function checkPageAssets(session, pathname, { status = 200 } = {}) {
     const page = await session.get(pathname, { headers: { accept: 'text/html' } });
-    assert.equal(page.status, 200, `${pathname} 应返回 200`);
+    assert.equal(page.status, status, `${pathname} 应返回 ${status}`);
     assert.match(page.headers.get('content-type') ?? '', /^text\/html\b/, `${pathname} 应返回 HTML`);
 
     // 域名只用来解析相对地址、区分本站和外站
@@ -61,8 +62,8 @@ export async function checkPageAssets(session, pathname) {
  * 用户侧页面用这个：除了引用的文件都能取到，还要求至少有一份样式，
  * 并且不引用任何外站文件（外部字体、CDN）。
  */
-export async function assertUserPage(session, pathname) {
-    const result = await checkPageAssets(session, pathname);
+export async function assertUserPage(session, pathname, options) {
+    const result = await checkPageAssets(session, pathname, options);
     assert.ok(result.local.some(file => file.endsWith('.css')), `${pathname} 应引用本站样式`);
     assert.deepEqual(result.external, [], `${pathname} 不应引用外站的字体、样式或脚本`);
     return result;

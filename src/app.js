@@ -11,6 +11,7 @@ import {
     normalizeHandle,
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
+import { renderOAuthErrorPage } from './oauthErrorPage.js';
 import { isOAuthUser } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
@@ -103,16 +104,6 @@ function resolveStorageLimitBytes(value, unit) {
     return Math.round(numeric * multiplier);
 }
 
-/** 把文本转义后放进 HTML */
-function escapeHtml(value) {
-    return String(value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
-
 /**
  * 第三方身份进入后把会话切换到这个账号。注册 module 带回了新生成的密码时暂存它，由选服页展示一次：
  * 回调是重定向，补交凭证时的“已有账号”也不在响应里返回密码，没有别的途径交给用户。
@@ -184,16 +175,8 @@ export function createApp({
     /** OAuth 回调里注册 module 的业务失败映射成 HTML 错误页，状态码同样按 reason 查表 */
     function sendOAuthCallbackFailure(res, failure) {
         const page = OAUTH_CALLBACK_FAILURE_PAGE[failure.reason] ?? OAUTH_CALLBACK_FAILURE_PAGE.default;
-        res.status(REGISTRATION_FAILURE_STATUS[failure.reason] ?? 500).send(`
-                    <html>
-                        <head><title>${page.title}</title></head>
-                        <body style="font-family: sans-serif; text-align: center; padding: 50px;">
-                            <h1>⚠️ ${page.heading}</h1>
-                            <p>${escapeHtml(failure.message)}。</p>
-                            <a href="${page.backUrl}" style="color: #667eea;">${page.backText}</a>
-                        </body>
-                    </html>
-                `);
+        res.status(REGISTRATION_FAILURE_STATUS[failure.reason] ?? 500)
+            .send(renderOAuthErrorPage({ ...page, message: `${failure.message}。` }));
     }
 
     const adminLoginLimiter = new LoginLimiter(config.maxLoginAttempts, config.loginLockoutTime, clock);
@@ -912,29 +895,23 @@ export function createApp({
         const handshake = req.accountSession.consumeOAuthHandshake(state);
         req.accountSession.clearOAuthState();
         if (!handshake) {
-            return res.status(400).send(`
-                <html>
-                    <head><title>OAuth 验证失败</title></head>
-                    <body>
-                        <h1>OAuth 验证失败</h1>
-                        <p>State 验证失败，请重试。</p>
-                        <a href="/">返回注册页面</a>
-                    </body>
-                </html>
-            `);
+            return res.status(400).send(renderOAuthErrorPage({
+                title: 'OAuth 验证失败',
+                heading: 'OAuth 验证失败',
+                message: 'State 验证失败，请重试。',
+                backUrl: '/',
+                backText: '返回注册页面',
+            }));
         }
 
         if (!code) {
-            return res.status(400).send(`
-                <html>
-                    <head><title>OAuth 授权失败</title></head>
-                    <body>
-                        <h1>OAuth 授权失败</h1>
-                        <p>未收到授权码，请重试。</p>
-                        <a href="/">返回注册页面</a>
-                    </body>
-                </html>
-            `);
+            return res.status(400).send(renderOAuthErrorPage({
+                title: 'OAuth 授权失败',
+                heading: 'OAuth 授权失败',
+                message: '未收到授权码，请重试。',
+                backUrl: '/',
+                backText: '返回注册页面',
+            }));
         }
 
         try {
@@ -967,7 +944,13 @@ export function createApp({
         } catch (error) {
             console.error(`OAuth 回调处理失败 (${provider}):`, error);
 
-            res.status(500).send(`注册失败: ${escapeHtml(error.message || '注册失败，请稍后再试')}`);
+            res.status(500).send(renderOAuthErrorPage({
+                title: '第三方登录失败',
+                heading: '第三方登录失败',
+                message: `注册失败: ${error.message || '注册失败，请稍后再试'}`,
+                backUrl: '/login',
+                backText: '返回登录',
+            }));
         }
     });
 

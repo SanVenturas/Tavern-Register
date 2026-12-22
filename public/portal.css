@@ -387,6 +387,14 @@ a {
     border-top: 1px solid var(--line);
 }
 
+/* ---------- 第三方登录错误页 ---------- */
+
+.failure-reason {
+    margin-bottom: 28px;
+    color: var(--error);
+    font-size: 17px;
+}
+
 /* ---------- 动画：只在系统没有要求减少动态效果时启用 ---------- */
 
 @media (prefers-reduced-motion: no-preference) {
