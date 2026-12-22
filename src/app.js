@@ -12,7 +12,7 @@ import {
 } from './sillyTavernClient.js';
 import { OAuthService } from './oauthService.js';
 import { renderOAuthErrorPage } from './oauthErrorPage.js';
-import { isOAuthUser } from './oauthIdentity.js';
+import { isOAuthUser, OAUTH_PROVIDER_NAMES, oauthProviderOf } from './oauthIdentity.js';
 import { DataStore } from './dataStore.js';
 import { InviteCodeService } from './inviteCodeService.js';
 import { requireAdminAuth, verifyAdminPassword } from './adminAuth.js';
@@ -23,7 +23,7 @@ import { verifyPassword } from './passwords.js';
 import { assertSecureConfig } from './config.js';
 import { getClientIp } from './clientIp.js';
 import { EmailCodeLimiter } from './emailCodeLimiter.js';
-import { createAccountSession } from './accountSession.js';
+import { createAccountSession, refreshAccountSession } from './accountSession.js';
 import { createRegistration, EMAIL_PATTERN, EntryOutcome, FailureReason } from './registration.js';
 import { AccountStatus, isProvisioned } from './accountStatus.js';
 import { BackupRejectedError, restoreUserBackup } from './backupRestore.js';
@@ -113,6 +113,17 @@ function switchToEnteredAccount(accountSession, { account, password }) {
     if (password) {
         accountSession.stashPassword(account.handle, password, { showOnSelectServer: true });
     }
+}
+
+/** 当前账号和页面显示的不一致时的提示 */
+const ACCOUNT_CHANGED_MESSAGE = '登录的账号已经变了，请刷新页面';
+
+/**
+ * 请求是不是为当前账号发的：页面要带上它显示的用户名。
+ * 用户在另一个标签页换了账号后，原来的页面还停在上一个账号，不核对就会操作到别人的账号。
+ */
+function isForCurrentAccount(req) {
+    return req.body?.handle === req.accountSession.currentAccount();
 }
 
 function appendLog(message) {
@@ -532,6 +543,19 @@ export function createApp({
         res.json({ success: true, redirectUrl: '/select-server' });
     });
 
+    // 退出登录；没有当前账号时也算成功
+    app.post('/api/logout', (req, res) => {
+        const handle = req.accountSession.currentAccount();
+        const provider = handle ? oauthProviderOf(dataStore.getUserByHandle(handle)) : null;
+        req.accountSession.logout();
+        res.json({
+            success: true,
+            redirectUrl: '/login',
+            // 浏览器里可能还登录着提供商那边，由登录页提醒
+            ...(provider ? { oauthProviderName: OAUTH_PROVIDER_NAMES[provider] ?? provider } : {}),
+        });
+    });
+
     app.get('/register', (_req, res) => {
         sendRegisterPage(res);
     });
@@ -653,7 +677,10 @@ export function createApp({
     app.post('/api/users/bind-server', async (req, res) => {
         const handle = req.accountSession.currentAccount();
         if (!handle) {
-            return res.status(401).json({ success: false, message: '会话已过期，请重新注册或登录' });
+            return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
+        }
+        if (!isForCurrentAccount(req)) {
+            return res.status(409).json({ success: false, message: ACCOUNT_CHANGED_MESSAGE });
         }
         try {
             const account = dataStore.getUserByHandle(handle);
@@ -669,8 +696,9 @@ export function createApp({
             if (!result.ok) {
                 return sendRegistrationFailure(res, result);
             }
-            // 账号已开通，暂存的明文密码不再需要；当前账号不变
-            req.accountSession.clearStashedPassword();
+            // 账号已开通，暂存的明文密码不再需要。开号期间用户可能退出或换了账号，以最新的会话为准
+            await refreshAccountSession(req);
+            req.accountSession.clearStashedPassword(handle);
             res.json({ success: true, loginUrl: result.loginUrl, message: '注册成功！' });
         } catch (error) {
             // SillyTavern 开号失败已在注册 module 里变成 reason，走到这里的只有本系统的 bug
@@ -684,7 +712,10 @@ export function createApp({
         try {
             const handle = req.accountSession.currentAccount();
             if (!handle) {
-                return res.status(401).json({ success: false, message: '会话已过期，请重新登录' });
+                return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
+            }
+            if (!isForCurrentAccount(req)) {
+                return res.status(409).json({ success: false, message: ACCOUNT_CHANGED_MESSAGE });
             }
 
             const user = dataStore.getUserByHandle(handle);
@@ -733,7 +764,11 @@ export function createApp({
             const handle = req.accountSession.currentAccount();
             if (!handle) {
                 await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'no-session', ip: clientIp }));
-                return [401, { success: false, message: '会话已过期，请重新登录' }];
+                return [401, { success: false, message: '登录已过期，请重新登录' }];
+            }
+            if (!isForCurrentAccount(req)) {
+                await appendLog(formatLogLine('WARN', { action: 'backup-apply', reason: 'account-changed', handle, ip: clientIp }));
+                return [409, { success: false, message: ACCOUNT_CHANGED_MESSAGE }];
             }
 
             const user = dataStore.getUserByHandle(handle);
@@ -871,7 +906,9 @@ export function createApp({
 
         try {
             const requestBaseUrl = getRequestBaseUrl(req);
-            const { url, state } = oauthService.getAuthUrl(provider, requestBaseUrl);
+            const { url, state } = oauthService.getAuthUrl(provider, requestBaseUrl, {
+                reauthenticate: req.accountSession.needsReauthentication(),
+            });
             // 将 state 和 baseUrl 存储到会话中（回调时需要）
             req.accountSession.startOAuthHandshake({ state, provider, baseUrl: requestBaseUrl });
             res.redirect(url);
@@ -893,14 +930,15 @@ export function createApp({
         // 这次回调要么失败，要么直接登录、建档，要么重新暂存一份
         const handshake = req.accountSession.consumeOAuthHandshake(state);
         req.accountSession.clearOAuthState();
+        const sendInvalidHandshake = () => res.status(400).send(renderOAuthErrorPage({
+            title: 'OAuth 验证失败',
+            heading: 'OAuth 验证失败',
+            message: 'State 验证失败，请重试。',
+            backUrl: '/',
+            backText: '返回注册页面',
+        }));
         if (!handshake) {
-            return res.status(400).send(renderOAuthErrorPage({
-                title: 'OAuth 验证失败',
-                heading: 'OAuth 验证失败',
-                message: 'State 验证失败，请重试。',
-                backUrl: '/',
-                backText: '返回注册页面',
-            }));
+            return sendInvalidHandshake();
         }
 
         if (!code) {
@@ -917,11 +955,23 @@ export function createApp({
             // 获取回调时使用的基础 URL（优先使用会话中保存的，否则从请求中获取）
             const requestBaseUrl = handshake.baseUrl || getRequestBaseUrl(req);
 
-            // 交换授权码获取访问令牌
-            const accessToken = await oauthService.exchangeCode(provider, code, requestBaseUrl);
+            let userInfo;
+            let handshakeStillValid;
+            try {
+                // 交换授权码获取访问令牌
+                const accessToken = await oauthService.exchangeCode(provider, code, requestBaseUrl);
 
-            // 获取用户信息
-            const userInfo = await oauthService.getUserInfo(provider, accessToken);
+                // 获取用户信息
+                userInfo = await oauthService.getUserInfo(provider, accessToken);
+            } finally {
+                // 等待提供商期间用户可能退出了，握手也就不在了。重新读到的会话里握手还没作废，再消费一次
+                await refreshAccountSession(req);
+                handshakeStillValid = req.accountSession.consumeOAuthHandshake(state) !== null;
+                req.accountSession.clearOAuthState();
+            }
+            if (!handshakeStillValid) {
+                return sendInvalidHandshake();
+            }
 
             const entered = registration.enterWithThirdPartyIdentity({
                 provider,
@@ -1015,17 +1065,17 @@ export function createApp({
 
         // 检查 GitHub OAuth 是否启用且配置完整
         if (config.oauthEnabled?.github && config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET) {
-            providers.push({ id: 'github', name: 'GitHub', icon: 'github' });
+            providers.push({ id: 'github', name: OAUTH_PROVIDER_NAMES.github, icon: 'github' });
         }
 
         // 检查 Discord OAuth 是否启用且配置完整
         if (config.oauthEnabled?.discord && config.DISCORD_CLIENT_ID && config.DISCORD_CLIENT_SECRET) {
-            providers.push({ id: 'discord', name: 'Discord', icon: 'discord' });
+            providers.push({ id: 'discord', name: OAUTH_PROVIDER_NAMES.discord, icon: 'discord' });
         }
 
         // 检查 Linux.do OAuth 是否启用且配置完整
         if (config.oauthEnabled?.linuxdo && config.LINUXDO_CLIENT_ID && config.LINUXDO_CLIENT_SECRET) {
-            providers.push({ id: 'linuxdo', name: 'Linux.do', icon: 'linuxdo' });
+            providers.push({ id: 'linuxdo', name: OAUTH_PROVIDER_NAMES.linuxdo, icon: 'linuxdo' });
         }
 
         res.json({ providers });

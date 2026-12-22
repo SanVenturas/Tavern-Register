@@ -129,6 +129,20 @@ export async function renderOAuthLinks(container) {
     return links.length;
 }
 
+/** 第三方登录的用户退出时，选服页把提供商名称记在 sessionStorage 里，登录页取出来提醒一次 */
+const LOGOUT_PROVIDER_KEY = 'logoutProviderName';
+
+export function rememberLogoutProvider(name) {
+    sessionStorage.setItem(LOGOUT_PROVIDER_KEY, name);
+}
+
+/** 取出并清掉；没有时返回 null */
+export function takeLogoutProvider() {
+    const name = sessionStorage.getItem(LOGOUT_PROVIDER_KEY);
+    sessionStorage.removeItem(LOGOUT_PROVIDER_KEY);
+    return name;
+}
+
 /** 把焦点移到 form 里第一个出错的输入框；没有出错的返回 false */
 export function focusFirstInvalid(form) {
     const input = form.querySelector('[aria-invalid="true"]');

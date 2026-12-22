@@ -35,7 +35,7 @@ test('待选服的账号打开选服页返回 HTML，引用的样式和脚本都
 
 test('已开通的账号打开选服页返回 HTML，引用的样式和脚本都能取到，不引用外站文件', async () => {
     const { alice, server } = await registerAlice();
-    const chosen = await alice.post('/api/users/bind-server', { serverId: server.id });
+    const chosen = await alice.post('/api/users/bind-server', { handle: 'alice', serverId: server.id });
     assert.equal(chosen.status, 200, chosen.text);
 
     await assertSelectServerPage(alice);

@@ -14,7 +14,11 @@
     <div class="catalog">
         <main>
             <header class="catalog-header">
-                <p id="account" class="catalog-account" hidden>当前用户名：<b id="account-name"></b></p>
+                <div class="catalog-account">
+                    <p id="account" hidden>当前用户名：<b id="account-name"></b></p>
+                    <button id="logout" type="button" class="button" data-exclusive hidden>退出登录</button>
+                </div>
+                <p id="logout-message" class="form-message" role="alert"></p>
                 <h1 id="title" tabindex="-1">选择服务器</h1>
                 <p id="lead" class="catalog-lead" hidden></p>
             </header>

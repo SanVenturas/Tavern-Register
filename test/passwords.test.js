@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { addServer, startTestApp } from './helpers/harness.js';
+import { addServer, oauthLogin, startTestApp } from './helpers/harness.js';
 
 let app;
 
@@ -14,13 +14,6 @@ function dataDirContents() {
         .filter(file => fs.statSync(file).isFile())
         .map(file => fs.readFileSync(file, 'utf-8'))
         .join('\n');
-}
-
-/** 用假 OAuth 服务走完一次授权回调，返回回调响应 */
-async function completeOAuth(session, provider, user) {
-    app.oauth.setNextUser(user);
-    await session.get(`/oauth/auth/${provider}`);
-    return session.get(`/oauth/callback/${provider}?code=fake-code&state=state-${provider}`);
 }
 
 beforeEach(async () => {
@@ -49,11 +42,11 @@ test('选服完成后，SillyTavern 收到的就是注册时返回的随机密�
     const oauthUser = app.newSession();
 
     const register = await manual.post('/register', { handle: 'alice', name: 'Alice' });
-    await completeOAuth(oauthUser, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+    await oauthLogin(app, 'github', { id: '101', username: 'octo', displayName: 'Octo' }, oauthUser);
     const oauthPassword = (await oauthUser.get('/api/user/status')).data.generatedPassword;
 
-    assert.equal((await manual.post('/api/users/bind-server', { serverId: server.id })).status, 200);
-    assert.equal((await oauthUser.post('/api/users/bind-server', { serverId: server.id })).status, 200);
+    assert.equal((await manual.post('/api/users/bind-server', { handle: 'alice', serverId: server.id })).status, 200);
+    assert.equal((await oauthUser.post('/api/users/bind-server', { handle: 'octo', serverId: server.id })).status, 200);
 
     const passwords = Object.fromEntries(
         app.sillyTavern.callsTo('registerUser').map(c => [c.handle, c.password]),
@@ -65,9 +58,9 @@ test('选服完成后，SillyTavern 收到的就是注册时返回的随机密�
 test('选服完成后，不再返回随机密码', async () => {
     const server = await addServer(app);
     const user = app.newSession();
-    await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+    await oauthLogin(app, 'github', { id: '101', username: 'octo', displayName: 'Octo' }, user);
 
-    await user.post('/api/users/bind-server', { serverId: server.id });
+    await user.post('/api/users/bind-server', { handle: 'octo', serverId: server.id });
 
     const status = await user.get('/api/user/status');
     assert.equal(status.data.registrationStatus, 'active');
@@ -82,7 +75,7 @@ test('注册和选服过程中，数据文件里都不出现明文密码', async
 
     await manual.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-own-secret' });
     const register = await generated.post('/register', { handle: 'bob', name: 'Bob' });
-    await completeOAuth(oauthUser, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+    await oauthLogin(app, 'github', { id: '101', username: 'octo', displayName: 'Octo' }, oauthUser);
     const oauthPassword = (await oauthUser.get('/api/user/status')).data.generatedPassword;
     const secrets = ['alice-own-secret', register.data.generatedPassword, oauthPassword];
 
@@ -90,8 +83,9 @@ test('注册和选服过程中，数据文件里都不出现明文密码', async
         assert.ok(!dataDirContents().includes(secret), '选服前数据文件里出现了明文密码');
     }
 
-    for (const session of [manual, generated, oauthUser]) {
-        await session.post('/api/users/bind-server', { serverId: server.id });
+    for (const [session, handle] of [[manual, 'alice'], [generated, 'bob'], [oauthUser, 'octo']]) {
+        const bind = await session.post('/api/users/bind-server', { handle, serverId: server.id });
+        assert.equal(bind.status, 200, bind.text);
     }
 
     for (const secret of secrets) {
@@ -134,7 +128,7 @@ test('数据文件里存有明文密码的老用户，启动后数据文件里�
 test('OAuth 用户不能用本地密码登录', async () => {
     await addServer(app);
     const user = app.newSession();
-    await completeOAuth(user, 'github', { id: '101', username: 'octo', displayName: 'Octo' });
+    await oauthLogin(app, 'github', { id: '101', username: 'octo', displayName: 'Octo' }, user);
     const password = (await user.get('/api/user/status')).data.generatedPassword;
 
     const login = await app.newSession().post('/api/login', { handle: 'octo', password });
@@ -150,7 +144,7 @@ test('会话过期后重新登录的未选服手动用户，不用重新设置�
     const login = await later.post('/api/login', { handle: 'alice', password: 'alice-own-secret' });
     assert.equal(login.status, 200);
 
-    const bind = await later.post('/api/users/bind-server', { serverId: server.id });
+    const bind = await later.post('/api/users/bind-server', { handle: 'alice', serverId: server.id });
 
     assert.equal(bind.status, 200);
     const [call] = app.sillyTavern.callsTo('registerUser');
@@ -173,17 +167,17 @@ test('会话过期后，OAuth 用户重新走一遍 OAuth 会拿到新的随机�
     const server = await addServer(app);
     const octo = { id: '101', username: 'octo', displayName: 'Octo' };
     const first = app.newSession();
-    await completeOAuth(first, 'github', octo);
+    await oauthLogin(app, 'github', octo, first);
     const firstPassword = (await first.get('/api/user/status')).data.generatedPassword;
 
     const later = app.newSession();
-    const callback = await completeOAuth(later, 'github', octo);
+    const { callback } = await oauthLogin(app, 'github', octo, later);
     assert.equal(callback.headers.get('location'), '/select-server');
     const newPassword = (await later.get('/api/user/status')).data.generatedPassword;
     assert.equal(typeof newPassword, 'string');
     assert.notEqual(newPassword, firstPassword);
 
-    const bind = await later.post('/api/users/bind-server', { serverId: server.id });
+    const bind = await later.post('/api/users/bind-server', { handle: 'octo', serverId: server.id });
     assert.equal(bind.status, 200);
     const [call] = app.sillyTavern.callsTo('registerUser');
     assert.equal(call.password, newPassword);
@@ -196,7 +190,7 @@ test('同一浏览器先注册再登录另一个账号时，不会把前一个�
     await browser.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-own-secret' });
     await browser.post('/api/login', { handle: 'bob', password: 'bob-own-secret' });
 
-    const bind = await browser.post('/api/users/bind-server', { serverId: server.id });
+    const bind = await browser.post('/api/users/bind-server', { handle: 'bob', serverId: server.id });
 
     assert.equal(bind.status, 200);
     const calls = app.sillyTavern.callsTo('registerUser');

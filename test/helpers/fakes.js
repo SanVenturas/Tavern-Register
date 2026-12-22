@@ -3,6 +3,8 @@
  * 行为参照 src/sillyTavernClient.js 中真实客户端的返回值和错误。
  */
 
+import { OAuthService } from '../../src/oauthService.js';
+
 /**
  * 假的 SillyTavern 客户端工厂：记录收到的调用，可以配置失败。
  */
@@ -13,6 +15,8 @@ export function createFakeSillyTavern() {
     const failures = {
         connection: null,
     };
+    /** 见 holdRegistration */
+    let hold = null;
 
     function usersOf(url) {
         if (!remoteUsers.has(url)) {
@@ -34,6 +38,9 @@ export function createFakeSillyTavern() {
             },
             async registerUser({ handle, name, password, email }) {
                 record('registerUser', { handle, name, password, email });
+                const wait = hold;
+                hold = null;
+                await wait?.();
                 const users = usersOf(url);
                 if (users.has(handle)) {
                     throw new Error('该用户已存在');
@@ -75,8 +82,29 @@ export function createFakeSillyTavern() {
         addExistingUser(url, handle) {
             usersOf(url).add(handle);
         },
+        /** 让下一次开号停在半路：started 在开号开始后完成，调用 release 后开号才继续 */
+        holdRegistration() {
+            const { control, wait } = createHold();
+            hold = wait;
+            return control;
+        },
         failConnection(message) {
             failures.connection = message;
+        },
+    };
+}
+
+/** 让假服务停在半路：wait 由假服务等待，control 交给测试 */
+function createHold() {
+    let markStarted;
+    let release;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const released = new Promise((resolve) => { release = resolve; });
+    return {
+        control: { started, release },
+        wait() {
+            markStarted();
+            return released;
         },
     };
 }
@@ -127,19 +155,27 @@ export function createFakeEmailService() {
 }
 
 /**
- * 假的 OAuth 服务：可以指定回调时返回的用户信息。
+ * 假的 OAuth 服务：可以指定回调时返回的用户信息。授权地址用真实的实现生成，不需要联网。
  */
 export function createFakeOAuthService() {
+    const real = new OAuthService({ GITHUB_CLIENT_ID: 'id', DISCORD_CLIENT_ID: 'id', LINUXDO_CLIENT_ID: 'id' });
+    let hold = null;
     let nextUser = { id: '1', username: 'oauth-user', displayName: 'OAuth User' };
     return {
         setNextUser(user) {
             nextUser = user;
         },
-        getAuthUrl(provider) {
-            const state = `state-${provider}`;
-            return { url: `https://oauth.example.test/${provider}/authorize?state=${state}`, state };
+        getAuthUrl: (...args) => real.getAuthUrl(...args),
+        /** 让下一次交换授权码停在半路，用法同 createFakeSillyTavern 的 holdRegistration */
+        holdExchange() {
+            const { control, wait } = createHold();
+            hold = wait;
+            return control;
         },
         async exchangeCode() {
+            const wait = hold;
+            hold = null;
+            await wait?.();
             return 'fake-access-token';
         },
         async getUserInfo() {
