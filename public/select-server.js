@@ -117,7 +117,9 @@ function showServers(servers) {
         return;
     }
     serverList.replaceChildren(...servers.map(serverRow));
-    showView('servers', '点开一台看看介绍。选定后不能自己更换。');
+    showView('servers', servers.every(server => server.registrationPaused)
+        ? '所有服务器都暂停了注册，现在不能选择。请联系管理员，或者晚一点再来看看。'
+        : '点开一台看看介绍。选定后不能自己更换。');
 }
 
 function serverRow(server) {
