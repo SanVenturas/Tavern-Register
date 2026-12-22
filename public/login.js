@@ -63,10 +63,21 @@ function validate() {
     return !firstInvalid;
 }
 
-/** 注册时用户名会被转换，用注册时的原文登录会失败；转换结果和输入不同时，提示可能的用户名 */
+/**
+ * 后端登录时实际查找的用户名，规则和 src/sillyTavernClient.js 的 normalizeHandle 一致。
+ * 只用来判断要不要提示，不改变提交的内容。
+ */
+function lookedUpUsername(value) {
+    return value.trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
+}
+
+/**
+ * 注册时用户名会被转换，用注册时的原文登录会失败，这时提示可能的用户名。
+ * 转换结果就是后端刚查过的用户名时不提示：换过去也还是同一个。
+ */
 function suggestUsername(username) {
     const converted = kebabUsername(username);
-    if (!converted || converted === username) return;
+    if (!converted || converted === lookedUpUsername(username)) return;
 
     const text = document.createElement('span');
     const name = document.createElement('b');
