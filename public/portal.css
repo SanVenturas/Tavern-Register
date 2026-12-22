@@ -618,6 +618,22 @@ h1[tabindex="-1"]:focus {
     color: var(--muted);
 }
 
+.catalog-account {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 12px;
+}
+
+/* 读不到账号时只有按钮，也留在右边 */
+.catalog-account .button {
+    min-height: 44px;
+    margin-left: auto;
+    font-size: 15px;
+}
+
 .catalog-account b {
     color: var(--ink);
     overflow-wrap: anywhere;

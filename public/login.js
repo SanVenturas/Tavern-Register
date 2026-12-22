@@ -6,6 +6,7 @@ import {
     requestJson,
     setFieldError,
     showMessage,
+    takeLogoutProvider,
 } from '/portal.js';
 
 const form = document.getElementById('login-form');
@@ -18,6 +19,12 @@ const oauthSection = document.getElementById('oauth');
 renderOAuthLinks(document.getElementById('oauth-links')).then((count) => {
     oauthSection.hidden = count === 0;
 });
+
+const logoutProvider = takeLogoutProvider();
+if (logoutProvider) {
+    document.getElementById('logout-reminder').textContent =
+        `已退出。这个浏览器里可能还登录着 ${logoutProvider}，如果是共用设备，请到 ${logoutProvider} 也退出。`;
+}
 
 usernameInput.addEventListener('input', () => {
     setFieldError(usernameInput, '');

@@ -29,7 +29,7 @@ async function setupAlice(env = {}) {
     const alice = app.newSession();
     const register = await alice.post('/register', { handle: 'alice', name: 'Alice', password: 'alice-password' });
     assert.equal(register.status, 201, register.text);
-    const bind = await alice.post('/api/users/bind-server', { serverId: server.id });
+    const bind = await alice.post('/api/users/bind-server', { handle: 'alice', serverId: server.id });
     assert.equal(bind.status, 200, bind.text);
     return alice;
 }
@@ -99,8 +99,9 @@ function buildZipWithCorruptSecondEntry() {
     return buffer;
 }
 
-function uploadBackup(session, buffer) {
+function uploadBackup(session, buffer, { handle = 'alice' } = {}) {
     const form = new FormData();
+    if (handle) form.append('handle', handle);
     form.append('backup', new Blob([buffer], { type: 'application/zip' }), 'backup.zip');
     return session.postForm('/api/users/backup-apply', form);
 }
@@ -251,6 +252,19 @@ test('处理结束后不残留临时目录和上传文件', async () => {
     assert.deepEqual(fs.readdirSync(app.config.backupUploadDir), []);
 });
 
+test('恢复备份时带的用户名不是当前账号，或者没有带，都会被拒绝，用户目录不变', async () => {
+    const alice = await setupAlice();
+    writeTree({ 'alice/old.txt': 'old' });
+
+    for (const handle of ['bob', null]) {
+        const res = await uploadBackup(alice, buildZip({ 'settings.json': 'x' }), { handle });
+        assert.equal(res.status, 409, res.text);
+    }
+
+    assert.deepEqual(readTree(path.join(dataRoot, 'alice')), { 'old.txt': 'old' });
+    assert.deepEqual(fs.readdirSync(app.config.backupUploadDir), []);
+});
+
 test('未登录或被拒绝的上传同样不残留上传文件', async () => {
     const alice = await setupAlice();
     const stranger = app.newSession();
@@ -258,6 +272,7 @@ test('未登录或被拒绝的上传同样不残留上传文件', async () => {
     const anonymous = await uploadBackup(stranger, buildZip({ 'settings.json': 'x' }));
     const wrongServer = await (() => {
         const form = new FormData();
+        form.append('handle', 'alice');
         form.append('serverId', '999');
         form.append('backup', new Blob([buildZip({ 'settings.json': 'x' })]), 'backup.zip');
         return alice.postForm('/api/users/backup-apply', form);

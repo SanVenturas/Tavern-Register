@@ -2,6 +2,13 @@ import { normalizeHandle } from './sillyTavernClient.js';
 
 const OAUTH_METHOD_PREFIX = 'oauth:';
 
+/** 界面上显示的第三方提供商名称 */
+export const OAUTH_PROVIDER_NAMES = {
+    github: 'GitHub',
+    discord: 'Discord',
+    linuxdo: 'Linux.do',
+};
+
 /**
  * 账号记录里标识"通过某个第三方提供商注册"的字段。
  * @param {string} provider

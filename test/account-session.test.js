@@ -58,7 +58,7 @@ test('清除暂存密码后，当前账号取不到密码，也不会再展示',
     session.switchAccount('alice');
     session.stashPassword('alice', 'generated-secret', { showOnSelectServer: true });
 
-    session.clearStashedPassword();
+    session.clearStashedPassword('alice');
 
     assert.equal(session.stashedPassword(), null);
     assert.equal(session.takePasswordToShow(), undefined);

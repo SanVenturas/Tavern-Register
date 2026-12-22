@@ -9,12 +9,14 @@ const PROVIDERS = {
         tokenUrl: 'https://github.com/login/oauth/access_token',
         userInfoUrl: 'https://api.github.com/user',
         scope: 'read:user',
+        reauthenticatePrompt: 'select_account',
     },
     discord: {
         authUrl: 'https://discord.com/api/oauth2/authorize',
         tokenUrl: 'https://discord.com/api/oauth2/token',
         userInfoUrl: 'https://discord.com/api/users/@me',
         scope: 'identify',
+        reauthenticatePrompt: 'consent',
     },
     linuxdo: {
         // Linux.do 使用 connect.linux.do 域名作为 OAuth 端点
@@ -22,6 +24,7 @@ const PROVIDERS = {
         tokenUrl: 'https://connect.linux.do/oauth2/token',
         userInfoUrl: 'https://connect.linux.do/api/user',
         scope: 'read',
+        // 公开配置里没有要求重新确认身份的选项
     },
 };
 
@@ -46,8 +49,9 @@ export class OAuthService {
      * 生成 OAuth 授权 URL
      * @param {string} provider - OAuth 提供商名称
      * @param {string} [requestBaseUrl] - 请求的基础 URL（可选，用于从请求中获取实际主机信息）
+     * @param {{ reauthenticate?: boolean }} [options] - reauthenticate：提供商支持时，要求用户重新确认身份，不直接沿用浏览器里的登录
      */
-    getAuthUrl(provider, requestBaseUrl = null) {
+    getAuthUrl(provider, requestBaseUrl = null, { reauthenticate = false } = {}) {
         const providerConfig = PROVIDERS[provider];
         if (!providerConfig) {
             throw new Error(`不支持的 OAuth 提供商: ${provider}`);
@@ -70,6 +74,10 @@ export class OAuthService {
             state: state,
             response_type: 'code',
         });
+
+        if (reauthenticate && providerConfig.reauthenticatePrompt) {
+            params.set('prompt', providerConfig.reauthenticatePrompt);
+        }
 
         // Discord 需要额外的参数
         if (provider === 'discord') {

@@ -41,7 +41,7 @@ test('开启 IP 限制、默认配置下，伪造 X-Forwarded-For 不能注册�
         { headers: { 'x-forwarded-for': '198.51.100.1' } },
     );
     assert.equal(first.status, 201);
-    const bind = await alice.post('/api/users/bind-server', { serverId: server.id });
+    const bind = await alice.post('/api/users/bind-server', { handle: 'alice', serverId: server.id });
     assert.equal(bind.status, 200);
 
     const second = await app.newSession({ clientAddress: VISITOR_ADDRESS }).post(
@@ -64,7 +64,7 @@ test('配置了可信代理时，按转发头里的真实客户端 IP 执行"每
         { headers: { 'x-forwarded-for': '203.0.113.7' } },
     );
     assert.equal(first.status, 201);
-    await alice.post('/api/users/bind-server', { serverId: server.id });
+    await alice.post('/api/users/bind-server', { handle: 'alice', serverId: server.id });
 
     const sameClient = await app.newSession().post(
         '/register',
@@ -113,7 +113,7 @@ test('开启 IP 限制时，转发头不是合法 IP 也不能绕过"每个 IP �
         { headers: { 'x-forwarded-for': '<img src=x>' } },
     );
     assert.equal(first.status, 201);
-    assert.equal((await mallory.post('/api/users/bind-server', { serverId: server.id })).status, 200);
+    assert.equal((await mallory.post('/api/users/bind-server', { handle: 'mallory', serverId: server.id })).status, 200);
 
     const second = await app.newSession().post(
         '/register',
@@ -134,8 +134,8 @@ test('开启 IP 限制时，同一 IP 注册了还没选服的账号，也不能
 
     assert.equal(first.status, 201);
     assert.equal(second.status, 403);
-    assert.equal((await bob.post('/api/users/bind-server', { serverId: server.id })).status, 401);
-    assert.equal((await alice.post('/api/users/bind-server', { serverId: server.id })).status, 200);
+    assert.equal((await bob.post('/api/users/bind-server', { handle: 'bob', serverId: server.id })).status, 401);
+    assert.equal((await alice.post('/api/users/bind-server', { handle: 'alice', serverId: server.id })).status, 200);
     assert.deepEqual(app.sillyTavern.callsTo('registerUser').map(c => c.handle), ['alice']);
 });
 

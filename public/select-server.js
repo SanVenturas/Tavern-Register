@@ -1,5 +1,6 @@
 import {
     focusFirstInvalid,
+    rememberLogoutProvider,
     renderAccountSecret,
     renderOAuthLinks,
     requestJson,
@@ -22,6 +23,8 @@ const downloadButton = byId('download-backup');
 const restoreButton = byId('restore-backup');
 const backupFileInput = byId('backup-file');
 const backupMessage = byId('backup-message');
+const logoutButton = byId('logout');
+const logoutMessage = byId('logout-message');
 
 /** 当前账号，字段见 /api/user/status。只成功读取一次：系统生成的密码只会返回这一次 */
 let account = null;
@@ -33,9 +36,20 @@ load();
 
 byId('retry').addEventListener('click', reload);
 
-// 离开后按“返回”，浏览器可能直接恢复离开前的页面；重新加载，显示最新的状态。还没确认保存的密码除外
-window.addEventListener('pageshow', (event) => {
-    if (event.persisted && secretView.hidden) window.location.reload();
+// 离开后按“返回”，浏览器可能直接恢复离开前的页面；重新加载，显示最新的状态。
+// 还没确认保存的密码重新加载后就看不到了，所以只要没有退出或换账号就留着
+window.addEventListener('pageshow', async (event) => {
+    if (!event.persisted) return;
+    if (!secretView.hidden) {
+        secretView.hidden = true;
+        const { status, data } = await requestJson('/api/user/status');
+        // status 为 0 是没连上服务器，不知道有没有退出
+        if (status === 0 || data.handle === account.handle) {
+            secretView.hidden = false;
+            return;
+        }
+    }
+    window.location.reload();
 });
 
 /* ---------- 加载，决定显示哪一块 ---------- */
@@ -76,6 +90,8 @@ function showView(id, lead = '') {
     for (const view of document.querySelectorAll('.catalog-view')) {
         view.hidden = view.id !== id;
     }
+    // 密码只显示这一次，确认保存之前不能退出；还在加载时不知道有没有密码要显示
+    logoutButton.hidden = id === 'loading' || id === 'secret';
     byId('lead').textContent = lead;
     byId('lead').hidden = !lead;
 }
@@ -93,7 +109,23 @@ function showNotice(heading, text, { retry = false, linkLabel = '', href = '' } 
 
 function showSignedOut() {
     showNotice('登录已过期', '请重新登录后继续。', { linkLabel: '去登录', href: '/login' });
+    logoutButton.hidden = true;
 }
+
+logoutButton.addEventListener('click', () => {
+    showMessage(logoutMessage, '');
+    runExclusive(logoutButton, '正在退出…', async () => {
+        const { ok, data, message } = await requestJson('/api/logout', { body: {} });
+        if (!ok) {
+            showMessage(logoutMessage, message);
+            return false;
+        }
+        if (data.oauthProviderName) rememberLogoutProvider(data.oauthProviderName);
+        // 不留下选服页的历史记录，按“返回”不会回到这里
+        window.location.replace(data.redirectUrl);
+        return true;
+    });
+});
 
 function showSecret() {
     renderAccountSecret(byId('account-secret'), {
@@ -212,7 +244,7 @@ async function chooseServer(server, row, button) {
 }
 
 function openAccount(serverId, password) {
-    return requestJson('/api/users/bind-server', { body: { serverId, password } });
+    return requestJson('/api/users/bind-server', { body: { handle: account.handle, serverId, password } });
 }
 
 /** 不能跳到登录页：已有当前账号时，登录页会马上跳回这里 */
@@ -281,6 +313,7 @@ backupFileInput.addEventListener('change', async () => {
     await runExclusive(restoreButton, '正在恢复…', async () => {
         showMessage(backupMessage, '正在上传并恢复备份，请不要关闭页面…', { success: true });
         const body = new FormData();
+        body.append('handle', account.handle);
         body.append('serverId', account.serverId);
         body.append('backup', file);
         const { ok, message } = await requestJson('/api/users/backup-apply', { body });
@@ -296,7 +329,7 @@ async function downloadBackup() {
         response = await fetch('/api/users/backup-download', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ serverId: account.serverId }),
+            body: JSON.stringify({ handle: account.handle, serverId: account.serverId }),
         });
         blob = await response.blob();
     } catch {
