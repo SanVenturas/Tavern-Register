@@ -5,7 +5,7 @@ import { systemClock } from './clock.js';
 // 验证码配置
 const CODE_LENGTH = 6;
 const CODE_EXPIRE_TIME = 10 * 60 * 1000; // 10分钟
-const CODE_COOLDOWN = 60 * 1000; // 发送冷却时间 60秒
+export const CODE_COOLDOWN = 60 * 1000; // 发送冷却时间 60秒
 
 /**
  * 邮箱验证服务

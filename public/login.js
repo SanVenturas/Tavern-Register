@@ -1,6 +1,7 @@
 import {
     handleSubmit,
     kebabUsername,
+    lookedUpUsername,
     renderOAuthLinks,
     requestJson,
     setFieldError,
@@ -61,14 +62,6 @@ function validate() {
     const firstInvalid = form.querySelector('[aria-invalid="true"]');
     if (firstInvalid) firstInvalid.focus();
     return !firstInvalid;
-}
-
-/**
- * 后端登录时实际查找的用户名，规则和 src/sillyTavernClient.js 的 normalizeHandle 一致。
- * 只用来判断要不要提示，不改变提交的内容。
- */
-function lookedUpUsername(value) {
-    return value.trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
 }
 
 /**

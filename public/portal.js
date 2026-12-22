@@ -51,6 +51,14 @@ export function kebabUsername(value) {
         .slice(0, 64);
 }
 
+/**
+ * 后端登录时实际查找的用户名，规则和 src/sillyTavernClient.js 的 normalizeHandle 一致。
+ * 只用来判断要不要提示，不改变提交的内容。
+ */
+export function lookedUpUsername(value) {
+    return value.trim().replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
+}
+
 /** 显示提交结果；message 为空时清除。element 需要带 role="alert"，读屏才会读出来。 */
 export function showMessage(element, message, { success = false } = {}) {
     element.textContent = message;
@@ -131,10 +139,10 @@ export function focusFirstInvalid(form) {
 /* ---------- 站点要求的邮箱、验证码、邀请码 ---------- */
 
 /** 和后端 src/registration.js 的 EMAIL_PATTERN 一致 */
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** 同一邮箱两次发送之间的间隔，和后端 src/emailService.js 的冷却时间一致 */
-const RESEND_SECONDS = 60;
+export const RESEND_SECONDS = 60;
 
 const EMAIL_FIELDS = `
     <div class="field">
