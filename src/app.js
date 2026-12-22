@@ -576,14 +576,13 @@ export function createApp({
         try {
             const handle = req.accountSession.currentAccount();
             const user = handle ? dataStore.getUserByHandle(handle) : null;
-            const provisioned = isProvisioned(user);
 
             const allUsers = dataStore.getUsers();
             const allServers = dataStore.getActiveServers();
 
-            // 已开通的账号看得到所有服务器（包括暂停注册的），并标记暂停状态；
-            // 待选服的账号（或没有当前账号）只看得到没暂停注册的服务器
-            const filteredServers = provisioned
+            // 有当前账号时（待选服和已开通都一样）返回所有启用的服务器，暂停注册的用 registrationPaused 标出，
+            // 能看介绍，但选服时会被拒绝；没有当前账号时只返回没暂停注册的
+            const filteredServers = user
                 ? allServers
                 : allServers.filter(s => !s.registrationPaused);
 
@@ -767,7 +766,7 @@ export function createApp({
 
             const normalizedHandle = normalizeHandle(user.handle);
             if (!normalizedHandle) {
-                return [400, { success: false, message: '用户标识无效' }];
+                return [400, { success: false, message: '用户名无效' }];
             }
 
             const userRoot = path.join(server.localDataRoot, normalizedHandle);

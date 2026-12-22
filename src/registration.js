@@ -429,7 +429,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
                 return failure(FailureReason.SERVER_UNAVAILABLE, '服务器不存在或不可用');
             }
             if (server.registrationPaused === true) {
-                return failure(FailureReason.SERVER_REGISTRATION_PAUSED, '该服务器已暂停注册，无法绑定新用户');
+                return failure(FailureReason.SERVER_REGISTRATION_PAUSED, '该服务器已暂停注册，请选择其他服务器');
             }
             const password = passwordForServer(account, stashedPassword, newPassword);
             if (!password.ok) {

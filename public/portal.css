@@ -584,10 +584,297 @@ h1[tabindex="-1"]:focus {
     font-size: 17px;
 }
 
+/* ---------- 选服页：一栏，像目录一样的列表 ---------- */
+
+.catalog {
+    display: flex;
+    flex-direction: column;
+    max-width: calc(760px + 2 * var(--gutter));
+    min-height: 100vh;
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+}
+
+.catalog main {
+    flex: 1;
+    padding-block: 28px;
+}
+
+.catalog h1 {
+    font-size: 32px;
+}
+
+.catalog h2 {
+    font-size: 24px;
+}
+
+.catalog h2[tabindex="-1"]:focus {
+    outline: none;
+}
+
+.catalog-account,
+.catalog-lead,
+.catalog-loading {
+    color: var(--muted);
+}
+
+.catalog-account b {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+.catalog-lead {
+    margin-top: 8px;
+}
+
+.catalog-view {
+    margin: 24px 0 0;
+    padding: 24px 0 0;
+    border-top: 2px solid var(--ink);
+}
+
+.notice p {
+    margin-top: 8px;
+}
+
+.catalog .notice .button {
+    margin-top: 20px;
+}
+
+#account-secret,
+#oauth-title + p,
+.catalog .oauth-links {
+    margin-top: 20px;
+}
+
+.catalog .colophon {
+    padding-inline: 0;
+    background: none;
+    text-align: left;
+}
+
+/* 列表：每行一台，点开看详情 */
+.server-list {
+    padding-top: 0;
+    list-style: none;
+}
+
+.server-list > li {
+    border-bottom: 1px solid var(--line);
+}
+
+.server-toggle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 64px;
+    padding: 14px 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 700 21px/1.35 var(--serif);
+    text-align: left;
+    cursor: pointer;
+}
+
+.server-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.server-dots {
+    flex: 1;
+    min-width: 12px;
+    border-bottom: 2px dotted var(--line);
+}
+
+.server-count {
+    flex: none;
+    color: var(--muted);
+    font: 15px/1.4 var(--sans);
+}
+
+.server-arrow {
+    flex: none;
+}
+
+.server-toggle[aria-expanded="true"] .server-arrow {
+    transform: rotate(180deg);
+}
+
+.is-paused .server-name {
+    color: var(--muted);
+    font-weight: 400;
+}
+
+.server-details {
+    padding: 2px 0 26px;
+}
+
+.server-paused {
+    color: var(--warning);
+    font-weight: 600;
+    font-size: 15px;
+}
+
+/* 列表和“我的服务器”共用的介绍、公告、联系方式 */
+.server-info,
+#my-server-info {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    margin-bottom: 20px;
+}
+
+/* 管理员填写的文字：保留换行，长网址可以在中间断开 */
+.server-text {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.server-announcement {
+    padding: 12px 14px;
+    background: var(--leaf);
+    font-size: 15px;
+}
+
+.server-announcement b {
+    display: block;
+}
+
+.server-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin: 0;
+    font-size: 15px;
+}
+
+.server-facts > div {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+}
+
+.server-facts dt {
+    flex: none;
+    color: var(--muted);
+}
+
+.server-facts dd {
+    min-width: 0;
+    margin: 0;
+}
+
+.catalog .my-server-name {
+    margin-bottom: 12px;
+    font-size: 28px;
+    overflow-wrap: anywhere;
+}
+
+.backup {
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+}
+
+.backup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+@media (max-width: 479px) {
+    .server-choose,
+    #enter,
+    .backup-actions .button {
+        width: 100%;
+    }
+}
+
+@media (min-width: 760px) {
+    .catalog main {
+        padding-top: 64px;
+    }
+
+    .catalog h1 {
+        font-size: 44px;
+    }
+
+    .catalog .my-server-name {
+        font-size: 34px;
+    }
+
+    #account-secret,
+    .catalog .oauth-links {
+        max-width: 460px;
+    }
+}
+
+/* ---------- 页面内弹窗（<dialog>） ---------- */
+
+.dialog {
+    width: min(440px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    padding: 24px;
+    border: 0;
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 20px 60px rgb(0 0 0 / 0.4);
+}
+
+.dialog::backdrop {
+    background: rgb(0 0 0 / 0.55);
+}
+
+.dialog h2 {
+    margin-bottom: 12px;
+    font-size: 21px;
+}
+
+.dialog h2,
+.dialog p {
+    overflow-wrap: anywhere;
+}
+
+.dialog .field input:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 100px var(--surface) inset;
+}
+
+.dialog-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 24px;
+}
+
+.form > .dialog-actions {
+    margin-top: 0;
+}
+
+/* 会覆盖数据、无法撤销的操作 */
+.button-danger {
+    background: var(--error);
+    color: var(--bg);
+}
+
+@media (min-width: 480px) {
+    .dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+    }
+}
+
 /* ---------- 动画：只在系统没有要求减少动态效果时启用 ---------- */
 
 @media (prefers-reduced-motion: no-preference) {
     .button {
         transition: border-color 0.15s, filter 0.15s;
+    }
+
+    .server-arrow {
+        transition: transform 0.15s;
     }
 }

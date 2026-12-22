@@ -99,7 +99,7 @@ test('目标服务器不存在或已停用时返回服务器不可用；暂停�
     }
     assert.equal(pausedResult.ok, false);
     assert.equal(pausedResult.reason, FailureReason.SERVER_REGISTRATION_PAUSED);
-    assert.equal(pausedResult.message, '该服务器已暂停注册，无法绑定新用户');
+    assert.equal(pausedResult.message, '该服务器已暂停注册，请选择其他服务器');
     assert.deepEqual(sillyTavern.callsTo('registerUser'), []);
     assert.equal(dataStore.getUserByHandle('alice').registrationStatus, 'pending_selection');
 });

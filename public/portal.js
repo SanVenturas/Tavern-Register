@@ -1,7 +1,7 @@
 /** 用户侧页面共用的行为。页面脚本用 <script type="module"> 引入，再从这里 import。 */
 
 /**
- * 发一个 JSON 请求；传了 body 就用 POST。不抛异常，失败时 message 一定有可以直接显示的文字。
+ * 发一个 JSON 请求；传了 body 就用 POST，body 是 FormData 时按文件上传的格式发送。不抛异常，失败时 message 一定有可以直接显示的文字。
  * 后端给的 message 原样返回，显示时按文字处理（textContent），不要当 HTML。
  * @returns {Promise<{ ok: boolean, status: number, data: object, message: string }>} 没连上服务器时 status 为 0
  */
@@ -9,8 +9,12 @@ export async function requestJson(url, { body } = {}) {
     const options = { headers: { Accept: 'application/json' } };
     if (body !== undefined) {
         options.method = 'POST';
-        options.headers['Content-Type'] = 'application/json';
-        options.body = JSON.stringify(body);
+        if (body instanceof FormData) {
+            options.body = body;
+        } else {
+            options.headers['Content-Type'] = 'application/json';
+            options.body = JSON.stringify(body);
+        }
     }
 
     let response;
