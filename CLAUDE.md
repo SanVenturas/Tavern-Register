@@ -13,3 +13,7 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Implementing a ticket or spec
+
+Build with the `tdd` skill, commit, then run the `code-review` skill from `mattpocock-skills` before opening the PR. It reviews against `CODING_STANDARDS.md`.
