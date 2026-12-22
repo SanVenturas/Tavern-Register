@@ -142,6 +142,11 @@ a {
     display: none;
 }
 
+/* 步骤也只在两栏时显示 */
+.intro-steps {
+    display: none;
+}
+
 .sheet {
     width: 100%;
     max-width: calc(460px + 2 * var(--gutter));
@@ -194,6 +199,44 @@ a {
     .intro-body {
         display: block;
         max-width: 26em;
+    }
+
+    .intro-steps {
+        display: grid;
+        gap: 14px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        color: var(--muted);
+        font-size: 15px;
+    }
+
+    .intro-steps li {
+        position: relative;
+        padding-left: 26px;
+    }
+
+    .intro-steps li::before {
+        content: "";
+        position: absolute;
+        top: 8px;
+        left: 2px;
+        width: 11px;
+        height: 11px;
+        border: 2px solid var(--ribbon);
+        border-radius: 50%;
+    }
+
+    .intro-steps li[aria-current]::before {
+        background: var(--ribbon);
+    }
+
+    .intro-steps b {
+        display: block;
+        color: var(--ink);
+        font-family: var(--serif);
+        font-size: 18px;
+        line-height: 1.5;
     }
 
     .sheet {
@@ -320,6 +363,83 @@ a {
     padding-top: 6px;
 }
 
+.field-hint {
+    padding-top: 6px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+/* 有错误时只显示错误 */
+.field-error:not(:empty) + .field-hint {
+    display: none;
+}
+
+.field-hint b {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+/* 输入框右边带按钮 */
+.field-row {
+    position: relative;
+    display: flex;
+    gap: 10px;
+}
+
+.field-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.field-row .button {
+    flex: none;
+    min-width: 8.2em;
+    padding-inline: 10px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 发送中或倒计时 */
+.field-row .button[aria-disabled="true"] {
+    border-color: var(--line);
+    color: var(--muted);
+    cursor: not-allowed;
+}
+
+/* 输入框里的显示密码按钮 */
+.field-row .has-toggle {
+    padding-right: 48px;
+}
+
+.field-row input::-ms-reveal {
+    display: none;
+}
+
+.field-toggle {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+}
+
+.field-toggle[aria-pressed="false"] .slash {
+    display: none;
+}
+
+.field .form-message:not(:empty) {
+    margin: 6px 0 0;
+    font-size: 14px;
+}
+
 /* 提交按钮上方的结果提示。空着时不占位，但一直留在页面里，读屏才能读出变化 */
 .form-message {
     color: var(--error);
@@ -362,6 +482,75 @@ a {
     min-height: 44px;
     padding-inline: 4px;
     font-weight: 600;
+}
+
+/* ---------- 保存系统生成的密码 ---------- */
+
+.lead {
+    margin: -8px 0 22px;
+    color: var(--muted);
+}
+
+/* 由脚本移过去的焦点，只为了让读屏读出标题 */
+h1[tabindex="-1"]:focus {
+    outline: none;
+}
+
+.secret {
+    margin: 0;
+    border-block: 1.5px solid var(--ink);
+}
+
+.secret > div {
+    padding: 14px 0;
+}
+
+.secret > div + div {
+    border-top: 1px solid var(--line);
+}
+
+.secret dt {
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.secret dd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+}
+
+.secret-value {
+    min-width: 0;
+    font: 600 20px/1.4 ui-monospace, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+    -webkit-user-select: all;
+    user-select: all;
+}
+
+.secret .button {
+    flex: none;
+}
+
+/* 先占好一行，复制后下面的按钮不会跳动 */
+.secret-status {
+    min-height: 24px;
+    margin-top: 8px;
+    color: var(--error);
+    font-size: 15px;
+}
+
+.secret-status.is-success {
+    color: var(--success);
+}
+
+.secret-warning {
+    margin: 4px 0 20px;
+    color: var(--warning);
+    font-weight: 600;
+    font-size: 15px;
 }
 
 /* ---------- 第三方登录 ---------- */

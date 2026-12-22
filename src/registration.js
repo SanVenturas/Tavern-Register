@@ -67,7 +67,7 @@ const MAX_LENGTH = {
 };
 
 const TOO_LONG_MESSAGE = {
-    handle: '用户标识过长（最多 64 个字符）',
+    handle: '用户名过长（最多 64 个字符）',
     name: '显示名称过长（最多 64 个字符）',
     password: '密码过长（最多 128 个字符）',
     inviteCode: '邀请码过长（最多 32 个字符）',
@@ -253,7 +253,7 @@ export function createRegistration({ dataStore, inviteCodeService, emailService,
             password: trimmedOrEmpty(fields.password),
         };
         if (!raw.handle) {
-            return failure(FailureReason.INVALID_INPUT, '用户标识不能为空');
+            return failure(FailureReason.INVALID_INPUT, '用户名不能为空');
         }
         if (!raw.name) {
             return failure(FailureReason.INVALID_INPUT, '显示名称不能为空');
