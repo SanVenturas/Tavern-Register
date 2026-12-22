@@ -405,6 +405,7 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 开发与测试
 ----
 - `npm test` 运行完整测试套件（Node 自带的 `node:test`，无需额外依赖；需要 Node.js 21 及以上）。
+- `npm run lint` 用 ESLint 检查代码。每个 PR 都会在 GitHub Actions 里自动运行 lint 和测试。
 - 测试在 HTTP 层验证行为，使用假的 SillyTavern 客户端、OAuth 服务、邮件服务和时钟，并为每个测试创建独立的临时数据目录，不需要真实的 SillyTavern 服务器、OAuth 提供商或 SMTP 服务。
 - 应用的装配在 `src/app.js` 的 `createApp` 中；`src/server.js` 是启动脚本，负责监听端口和挂载定时任务。
 
