@@ -20,6 +20,15 @@ test('登录页返回 HTML，引用的样式和脚本都能取到，不引用外
     assert.ok(!html.includes('用户标识'), '登录页应写“用户名”，不写“用户标识”');
 });
 
+test('注册页返回 HTML，引用的样式和脚本都能取到，不引用外部字体', async () => {
+    app = await startTestApp();
+
+    const { html, local } = await assertUserPage(app.newSession(), '/register');
+
+    assert.ok(local.some(file => file.endsWith('.js')), '注册页应引用本站脚本');
+    assert.ok(!html.includes('用户标识'), '注册页应写“用户名”，不写“用户标识”');
+});
+
 test('后台登录页和后台页引用的文件都能取到', async () => {
     app = await startTestApp();
     const admin = await loginAsAdmin(app);
