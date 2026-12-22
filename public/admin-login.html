@@ -56,6 +56,12 @@
             
             if (!form) return;
 
+            // 后台页（admin.js）发现会话过期时留下的标记，只提示一次
+            if (sessionStorage.getItem('adminSessionExpired')) {
+                sessionStorage.removeItem('adminSessionExpired');
+                setStatus('登录已过期，请重新登录', true);
+            }
+
             // 自动聚焦
             if (passwordInput) {
                 setTimeout(() => passwordInput.focus(), 100);

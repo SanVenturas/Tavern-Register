@@ -27,4 +27,10 @@ export default [
         files: ['public/admin.js', 'public/admin-login.html'],
         languageOptions: { sourceType: 'script' },
     },
+    {
+        files: ['public/admin.js'],
+        rules: {
+            'no-restricted-globals': ['error', { name: 'fetch', message: '用 adminFetch，会话过期时才会提示并回到登录页。' }],
+        },
+    },
 ];
