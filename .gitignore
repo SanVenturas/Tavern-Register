@@ -36,3 +36,10 @@ pids/
 # 包与临时归档
 *.tgz
 *.zip
+
+#测试文件夹与ai产物
+test/
+CLAUDE.md
+CODING_STANDARDS.md
+GLOSSARY.md
+docs/
